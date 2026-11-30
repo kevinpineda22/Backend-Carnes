@@ -21,7 +21,9 @@ import { despacharAlertas, encolarAlerta, PRESUPUESTO_MINIMO_DESPACHO_MS } from 
  */
 
 const ESPECIES = ["res", "cerdo"];
-const ALERTAS_SIN_VINCULO = ["sin_preliquidacion", "fuera_ventana", "oficial_legacy"];
+const ALERTAS_SIN_VINCULO = ["sin_preliquidacion", "fuera_ventana", "oficial_legacy", "corte_cerrado"];
+/** Un vínculo cerrado por el corte avisa con el evento `sin_preliquidacion` (la recepción queda pendiente de vincular). */
+const EVENTO_DE_SIN_VINCULO = { corte_cerrado: "sin_preliquidacion" };
 
 let avisoWaitUntilEmitido = false;
 
@@ -116,7 +118,7 @@ async function alertarSinVinculo(codigo, recepcion, error, { encolar, log }) {
   try {
     await encolar(
       {
-        evento: codigo,
+        evento: EVENTO_DE_SIN_VINCULO[codigo] ?? codigo,
         preliquidacionId: 0,
         sedeId: 0,
         ocurrencia: recepcion.id,

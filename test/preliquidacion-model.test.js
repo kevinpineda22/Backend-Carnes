@@ -25,6 +25,8 @@ class Q {
   select() { return this; }
   eq(c, v) { this.f.push((r) => String(r[c]) === String(v)); this.eqs = [...(this.eqs || []), [c, v]]; return this; }
   in(c, vs) { this.f.push((r) => vs.map(String).includes(String(r[c]))); return this; }
+  is(c, v) { this.f.push((r) => (r[c] ?? null) === v); return this; }
+  gte(c, v) { this.f.push((r) => r[c] >= v); return this; }
   order() { return this; }
   limit() { return this; }
   update(v) { this.upd = v; return this; }
@@ -846,8 +848,8 @@ test("fijarCorte: una regla de negocio rechaza SIN llamar a la RPC (pasado, tope
   await falla(() => Modelo.fijarCorte(1, "2026-11-23T09:00:00-05:00", { ahora: AHORA_CORTE }), 422, "corte_pasado");
   await falla(() => Modelo.fijarCorte(1, "2026-12-30T09:00:00-05:00", { ahora: AHORA_CORTE }), 422, "corte_excede_limite");
   await falla(() => Modelo.fijarCorte(1, "mañana", { ahora: AHORA_CORTE }), 422, "corte_invalido");
-  tablas.carnes_preliquidaciones[0].liquidada_at = "2026-11-24T02:31:00.000Z";
-  await falla(() => Modelo.fijarCorte(1, "2026-11-24T18:00:00-05:00", { ahora: AHORA_CORTE }), 409, "ya_liquidada");
+  tablas.carnes_preliquidaciones[0].estado = "cerrada";
+  await falla(() => Modelo.fijarCorte(1, "2026-11-24T18:00:00-05:00", { ahora: AHORA_CORTE }), 409, "no_abierta");
   assert.equal(rpcs.length, 0);
 });
 

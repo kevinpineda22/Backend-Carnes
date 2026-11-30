@@ -37,9 +37,12 @@ import {
 import { TIMEOUT_OFICIAL_MS } from "../services/siesa.service.js";
 import { costeoVigente, mapearEnvio, puedeReclamar, transicionSede } from "../shared/preliquidacionEstados.js";
 import { planearEnvios } from "../shared/preliquidacionPlan.js";
-import { corteDePreliquidacion, debeLiquidar } from "../shared/preliquidacionTiempo.js";
+import { corteDePreliquidacion, debeLiquidar, enVentana } from "../shared/preliquidacionTiempo.js";
 import { validarCorteManual } from "../shared/preliquidacionCorte.js";
+import { ESTADOS } from "../shared/estados.js";
+import { motivoApagado } from "../config/preliquidacion.js";
 import {
+  corteCerroElVinculo,
   elegirPreliquidacion,
   planearDesvinculacion,
   planearVentana,
@@ -77,7 +80,18 @@ const RESULTADOS_OK = new Set(["ok", "vinculada", "excede", "tardio", "sin_cambi
 
 /** Resultado de negocio -> [HTTP, mensaje]. Los mensajes llegan al navegador. */
 const ERRORES_RESULTADO = {
-  abierta_en_curso: [409, "Ya hay una preliquidación abierta en curso para esta especie."],
+  abierta_en_curso: [
+    409,
+    "Ya hay una preliquidación de esta especie recibiendo recepciones: se puede crear otra cuando llegue su cierre.",
+  ],
+  corte_cerrado: [
+    409,
+    "El cierre de la preliquidación ya pasó: la recepción no se vincula sola y queda pendiente de vincular. Un administrador puede vincularla a mano o extender el cierre.",
+  ],
+  corte_solapa: [
+    409,
+    "No se puede extender el cierre: otra preliquidación de la misma especie, creada después, sigue recibiendo recepciones.",
+  ],
   config_servicio_cero: [409, "Configure el servicio por animal de la especie antes de crear la preliquidación."],
   version_cambiada: [409, "Los datos cambiaron mientras se procesaba. Recargue e intente de nuevo."],
   ya_vinculada: [409, "La recepción ya está vinculada a una preliquidación."],
@@ -275,11 +289,15 @@ const esEnteroPositivo = (n) => typeof n === "number" && Number.isInteger(n) && 
  * antes de su primer ingreso sin mover fecha, corte ni ventana; el plan lleva `anterior: true`. Exige la misma
  * especie (`recepcion.especie`). Sin la bandera el plan es el de siempre.
  *
+ * `instante` (solo el vínculo automático y el barrido del corte): momento contra el que se mide el cierre del
+ * vínculo. Si la cabecera ya pasó su corte efectivo en ese instante el resultado es `corte_cerrado`; si no, el plan
+ * lleva `auto_instante` para que la RPC lo revalide bajo el lock de la cabecera.
+ *
  * @param {{cabecera: object, recepcion: {id, fechaIngreso: string, recibidoAt: *, animales: number, especie?: string},
- *   sedes: Array<object>, permitirAnterior?: boolean}} p `sedes` ya en la forma de `aSedePlan`
+ *   sedes: Array<object>, permitirAnterior?: boolean, instante?: Date|string|null}} p `sedes` ya en la forma de `aSedePlan`
  * @returns {{ok: true, plan: object, ordenVersion: number} | {ok: false, resultado: string}}
  */
-export function armarPlanVincular({ cabecera, recepcion, sedes, permitirAnterior = false }) {
+export function armarPlanVincular({ cabecera, recepcion, sedes, permitirAnterior = false, instante = null }) {
   if (!esEnteroPositivo(recepcion.animales)) return { ok: false, resultado: "novillos_invalido" };
 
   const ventana = planearVentana({
@@ -291,6 +309,10 @@ export function armarPlanVincular({ cabecera, recepcion, sedes, permitirAnterior
     permitirAnterior,
   });
   if (ventana.anterior && recepcion.especie !== cabecera.especie) return { ok: false, resultado: "especie_recepcion_distinta" };
+  // El corte que cuenta es el que RESULTA del vínculo: si fija o adelanta el primer ingreso, el de esa fecha.
+  if (instante != null && corteCerroElVinculo(cabecera, instante, recepcion.fechaIngreso)) {
+    return { ok: false, resultado: "corte_cerrado" };
+  }
 
   const { sedesFijas, sedesVinculadas } = particionar(sedes);
   const plan = planearVinculacion({
@@ -318,6 +340,7 @@ export function armarPlanVincular({ cabecera, recepcion, sedes, permitirAnterior
       ventana_fin: ventana.ventanaFin.toISOString(),
       mueve_fecha: ventana.cambia,
       ...(ventana.anterior ? { anterior: true } : {}),
+      ...(instante != null ? { auto_instante: new Date(instante).toISOString() } : {}),
       candidata,
       reordenar: reordenarCambiadas(plan.orden, sedesVinculadas, recepcion.id),
       excede: plan.excede.filter((id) => String(id) !== String(recepcion.id)),
@@ -378,12 +401,29 @@ async function leerRecepcion(id) {
 }
 
 /**
+ * Instante contra el que se mide el cierre del vínculo automático: el momento en que se cerró la recepción
+ * (`recibido_at`), que es el único que trae hora (`fecha_ingreso` es solo el día). Sin él, ahora.
+ */
+export function instanteDeCierre(recepcion, ahora = new Date()) {
+  return recepcion?.recibido_at ?? ahora;
+}
+
+/**
  * Vincula una recepción de taller a la preliquidación que le corresponde (o a la
  * indicada). Lee, planea y llama a `carnes_preliq_vincular`; relee si la versión cambió.
+ *
+ * El vínculo AUTOMÁTICO (sin `preliquidacionId`) se cierra en el corte de la preliquidación: se mide con
+ * `instanteDeCierre` y una preliquidación ya pasada de su corte no recibe la recepción (`corte_cerrado`).
+ * El vínculo a una preliquidación indicada (el manual del admin) no mira el corte, salvo con `cierraEnCorte`
+ * (lo usa el barrido al extender el corte, con `instante` = ahora).
  */
-export async function vincularRecepcion(recepcionId, { preliquidacionId = null, permitirAnterior = false } = {}) {
+export async function vincularRecepcion(
+  recepcionId,
+  { preliquidacionId = null, permitirAnterior = false, cierraEnCorte = !preliquidacionId, instante = null } = {},
+) {
   const recepcion = await leerRecepcion(recepcionId);
   if (recepcion.preliquidacion_id) throw resultadoAError({ resultado: "ya_vinculada" });
+  const medirEn = cierraEnCorte ? (instante ?? instanteDeCierre(recepcion)) : null;
 
   return conReintentoVersion(async () => {
     let destino = preliquidacionId;
@@ -393,6 +433,7 @@ export async function vincularRecepcion(recepcionId, { preliquidacionId = null, 
         abiertas,
         especie: recepcion.especie,
         fechaIngreso: recepcion.fecha_ingreso,
+        instante: medirEn,
       });
       if (!elegida.ok) throw resultadoAError({ resultado: elegida.motivo });
       destino = elegida.preliquidacionId;
@@ -411,6 +452,7 @@ export async function vincularRecepcion(recepcionId, { preliquidacionId = null, 
       },
       sedes,
       permitirAnterior,
+      instante: medirEn,
     });
     if (!armado.ok) throw resultadoAError({ resultado: armado.resultado });
 
@@ -434,7 +476,12 @@ export async function vincularRecepcion(recepcionId, { preliquidacionId = null, 
  */
 export async function recepcionSeVincularia(recepcion) {
   const abiertas = (await leerLista(T_PRELIQ, { especie: recepcion.especie, estado: "abierta" })) || [];
-  return elegirPreliquidacion({ abiertas, especie: recepcion.especie, fechaIngreso: recepcion.fecha_ingreso }).ok;
+  return elegirPreliquidacion({
+    abiertas,
+    especie: recepcion.especie,
+    fechaIngreso: recepcion.fecha_ingreso,
+    instante: instanteDeCierre(recepcion),
+  }).ok;
 }
 
 /** Desvincula una sede que nunca se envió. Las sedes de desborde que ahora caben salen en `liberadas`. */
@@ -637,17 +684,132 @@ export async function actualizar(id, cambios = {}, { por = null, encolar = encol
   return { ...respuesta, preliquidacion: await leerCabecera(id), alterna, aviso };
 }
 
+/** Tope de recepciones que revisa un barrido (el resto se vincula a mano o con el siguiente cambio de cierre). */
+const MAX_BARRIDO = 200;
+
 /**
- * Fija (`corte` = ISO con desfase) o restablece (`corte = null`) el corte manual de una preliquidación
- * abierta y sin liquidar. Valida con `validarCorteManual` (pura) y persiste con `carnes_preliq_fijar_corte`,
- * que revalida bajo el lock de la cabecera: la corrida programada y este cambio no pueden pisarse.
- * Devuelve la preliquidación como `obtener` (con `corte`, `corte_automatico` y `corte_manual`).
+ * Tiempo máximo que un barrido empieza vínculos nuevos: la petición de `fijarCorte` corre en una función
+ * serverless con tope de duración, y el corte ya está guardado. Lo que no alcance queda sin revisar y se
+ * informa para repetir el guardado del cierre (cada recepción vinculada sale de los pendientes).
  */
-export async function fijarCorte(id, corte, { por = null, ahora = new Date() } = {}) {
+export const PRESUPUESTO_BARRIDO_MS = 20_000;
+
+const MS_HORA = 60 * 60 * 1000;
+/** `YYYY-MM-DD` (Bogotá, UTC-5 fijo) de un instante. */
+const diaBogota = (instante) => new Date(new Date(instante).getTime() - 5 * MS_HORA).toISOString().slice(0, 10);
+
+/**
+ * Recepciones finalizadas de la especie que el cierre anterior dejó fuera: Aprobadas, sin `preliquidacion_id`
+ * ni `liquidacion_id` (flujo anterior), cerradas (`recibido_at`) desde `desde` (el corte que ya había pasado cuando
+ * se extendió por primera vez: `barrido_desde`, o el corte efectivo anterior; una anterior a él no la dejó fuera el cierre: la desvinculó un admin o nunca le
+ * correspondió), con ingreso desde el primer ingreso hasta el fin de su ventana (nunca antes: el barrido no
+ * mueve la fecha de inicio). Los filtros van en la consulta, antes del límite. Más antiguas primero.
+ */
+export async function leerPendientesDeVincular(cabecera, { limite = MAX_BARRIDO, desde = null } = {}) {
+  if (!cabecera.fecha_primer_ingreso) return [];
+  let consulta = supabase
+    .from(T_RECEPCIONES)
+    .select("*")
+    .eq("especie", cabecera.especie)
+    .eq("estado", ESTADOS.APROBADO)
+    .is("preliquidacion_id", null)
+    .is("liquidacion_id", null)
+    .gte("fecha_ingreso", cabecera.fecha_primer_ingreso);
+  if (cabecera.ventana_fin) consulta = consulta.lte("fecha_ingreso", diaBogota(cabecera.ventana_fin));
+  if (desde) consulta = consulta.gte("recibido_at", new Date(desde).toISOString());
+  const { data, error } = await consulta.order("fecha_ingreso").order("recibido_at").order("id").limit(limite);
+  if (error) throw new Error(`Error al leer las recepciones pendientes: ${error.message}`);
+  return (data || []).filter((r) => enVentana({ ingreso: r.fecha_ingreso, ventanaFin: cabecera.ventana_fin }));
+}
+
+/**
+ * Barrido tras mover el corte: vincula a la preliquidación las recepciones que el cierre anterior dejó fuera y que
+ * ahora caben (mismas guardas del vínculo automático: ventana, capacidad, legado, versiones y cierre en el corte
+ * medido en `ahora`). Cada recepción pasa por `vincularRecepcion` (RPC bajo lock), así que dos barridos o un
+ * finalizar concurrente no duplican: la que ya se vinculó responde `ya_vinculada` y se informa como rechazada.
+ *
+ * - Solo se revisan las recepciones cerradas desde `barrido_desde` (columna de la preliquidación: el corte que ya
+ *   había pasado cuando se extendió por primera vez; no avanza, así que repetir el guardado reanuda lo que quedó:
+ *   presupuesto agotado, tope de recepciones o rechazos transitorios). Sin ella, desde `corteAnterior` (corte
+ *   efectivo previo al cambio). Las cerradas antes del primer cierre (p. ej. desvinculadas por un admin) no se tocan.
+ * - Con el módulo apagado (`motivoApagado`) no se barre: se devuelve `omitido` con el motivo.
+ * - Pasado `PRESUPUESTO_BARRIDO_MS` no se inician más vínculos: `presupuesto_agotado` y `pendientes_sin_revisar`.
+ *
+ * Una recepción que no entra no frena a las demás. Nunca lanza por una recepción; si la lectura de pendientes
+ * falla se devuelve `error` (el corte ya quedó guardado).
+ *
+ * @returns {Promise<{revisadas: number, vinculadas: Array<{recepcion_id, resultado: string}>,
+ *   rechazadas: Array<{recepcion_id, codigo: string|null, error: string}>, pendientes_sin_revisar: number,
+ *   presupuesto_agotado: boolean, omitido?: string, error?: string}>}
+ */
+export async function barrerPendientes(
+  id,
+  {
+    ahora = new Date(),
+    corteAnterior = null,
+    leerPendientes = leerPendientesDeVincular,
+    vincular = vincularRecepcion,
+    apagado = () => motivoApagado(),
+    reloj = () => Date.now(),
+    presupuestoMs = PRESUPUESTO_BARRIDO_MS,
+    log = console,
+  } = {},
+) {
+  const resultado = { revisadas: 0, vinculadas: [], rechazadas: [], pendientes_sin_revisar: 0, presupuesto_agotado: false };
+  const motivo = apagado();
+  if (motivo) return { ...resultado, omitido: motivo };
+  const inicio = reloj();
+  try {
+    const cabecera = await leerCabecera(id);
+    if (cabecera.estado !== "abierta" || corteCerroElVinculo(cabecera, ahora)) return resultado;
+    // Cota inferior: la persistida (`barrido_desde`, fijada por la base la primera vez que se extiende un corte ya
+    // pasado y que nunca avanza) manda, para que guardar el cierre de nuevo reanude el barrido; sin ella, el
+    // corte efectivo previo al cambio.
+    const pendientes = await leerPendientes(cabecera, { desde: cabecera.barrido_desde ?? corteAnterior });
+    resultado.revisadas = pendientes.length;
+    for (const [i, recepcion] of pendientes.entries()) {
+      if (reloj() - inicio >= presupuestoMs) {
+        resultado.presupuesto_agotado = true;
+        resultado.pendientes_sin_revisar = pendientes.length - i;
+        break;
+      }
+      try {
+        const r = await vincular(recepcion.id, { preliquidacionId: id, cierraEnCorte: true, instante: ahora });
+        resultado.vinculadas.push({ recepcion_id: recepcion.id, resultado: r?.resultado ?? "vinculada" });
+      } catch (error) {
+        if (!error?.expose) log.error?.(`Barrido del corte: la recepción ${recepcion.id} falló: ${error?.message}`);
+        resultado.rechazadas.push({
+          recepcion_id: recepcion.id,
+          codigo: error?.codigo ?? null,
+          error: error?.expose ? error.message : "No se pudo vincular por un error inesperado.",
+        });
+      }
+    }
+  } catch (error) {
+    log.error?.(`Barrido del corte de la preliquidación ${id} falló: ${error?.message}`);
+    resultado.error = "No se pudieron revisar las recepciones pendientes; vincúlelas a mano.";
+  }
+  return resultado;
+}
+
+/**
+ * Fija (`corte` = ISO con desfase) o restablece (`corte = null`) el corte manual de una preliquidación abierta,
+ * liquidada o no (en una ya liquidada sirve para extenderlo y dejar entrar a las recepciones tardías). Valida con
+ * `validarCorteManual` (pura) y persiste con `carnes_preliq_fijar_corte`, que revalida bajo el lock de la
+ * cabecera: la corrida programada, un `crear` y este cambio no pueden pisarse.
+ *
+ * Con el corte ya guardado y en el futuro barre las recepciones pendientes (`barrerPendientes`); volver a guardar
+ * el mismo cierre repite el barrido sobre lo que quedó sin vincular. Devuelve la
+ * preliquidación como `obtener` (con `corte`, `corte_automatico` y `corte_manual`) más `barrido`.
+ */
+export async function fijarCorte(id, corte, { por = null, ahora = new Date(), barrer = barrerPendientes } = {}) {
+  let corteAnterior = null;
   await conReintentoVersion(async () => {
     const cabecera = await leerCabecera(id);
+    corteAnterior = corteDePreliquidacion(cabecera);
     const sedes = await leerSedesConRecepcion(id);
-    const validado = validarCorteManual({ corte, preliq: cabecera, sedes, ahora });
+    const otras = await leerLista(T_PRELIQ, { especie: cabecera.especie, estado: "abierta" });
+    const validado = validarCorteManual({ corte, preliq: cabecera, sedes, otras, ahora });
     if (!validado.ok) throw createError(validado.estado, validado.mensaje, validado.codigo);
     const r = await llamarRpc("carnes_preliq_fijar_corte", {
       p_id: id,
@@ -660,7 +822,8 @@ export async function fijarCorte(id, corte, { por = null, ahora = new Date() } =
     });
     return r?.resultado === "version_cambiada" ? r : exigirOk(r);
   });
-  return obtener(id);
+  const barrido = await barrer(id, { ahora, corteAnterior });
+  return { ...(await obtener(id)), barrido };
 }
 
 /** Reemplaza los gastos manuales (solo antes de congelar) y sube la versión al final. */

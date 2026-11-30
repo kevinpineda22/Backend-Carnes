@@ -9,9 +9,49 @@
  * `estado`, `motivoBloqueo`, `liberadaAt`.
  */
 
-import { enVentana, finDiaBogota, ventanaFin as calcularVentanaFin } from "./preliquidacionTiempo.js";
+import {
+  corteDePreliquidacion,
+  corteEfectivo,
+  enVentana,
+  finDiaBogota,
+  ventanaFin as calcularVentanaFin,
+} from "./preliquidacionTiempo.js";
 
 // ─── elegirPreliquidacion ──────────────────────────────────────────────────
+
+/**
+ * Corte efectivo que tendría la preliquidación DESPUÉS de vincular una recepción con esa fecha de ingreso:
+ * una sin primer ingreso empieza en esa fecha, una no liquidada con un ingreso anterior se adelanta a ella
+ * (`planearVentana`), y en cualquier otro caso la fecha no cambia. El corte manual, si existe, manda siempre.
+ * @returns {Date|null}
+ */
+export function corteResultanteDelVinculo(preliq, fechaIngreso) {
+  const actual = preliq?.fecha_primer_ingreso ?? null;
+  const mueve = !actual || (!preliq.liquidada_at && !!fechaIngreso && fechaIngreso < actual);
+  return corteEfectivo({
+    fechaPrimerIngreso: mueve && fechaIngreso ? fechaIngreso : actual,
+    corteManual: preliq?.corte_manual,
+  });
+}
+
+/**
+ * ¿El corte de la preliquidación ya cerró el vínculo automático para este instante? El instante igual al
+ * corte ya está cerrado: a partir de ahí la corrida programada liquida (`debeLiquidar`).
+ *
+ * Con `fechaIngreso` se mide contra el corte que RESULTA del vínculo (`corteResultanteDelVinculo`): una
+ * preliquidación sin iniciar, o que se adelantaría a un ingreso anterior, tendría el corte de esa fecha, y una
+ * recepción cerrada después de él no entra. Sin `fechaIngreso` solo cuenta el corte actual, y una preliquidación
+ * sin primer ingreso no tiene corte (nunca está cerrada).
+ *
+ * @param {object} preliq fila de `carnes_preliquidaciones` (`fecha_primer_ingreso`, `corte_manual`, `liquidada_at`)
+ * @param {Date|string|number} instante
+ * @param {string|null} [fechaIngreso] YYYY-MM-DD (Bogotá) de la recepción que se vincularía
+ */
+export function corteCerroElVinculo(preliq, instante, fechaIngreso = null) {
+  const corte = fechaIngreso ? corteResultanteDelVinculo(preliq, fechaIngreso) : corteDePreliquidacion(preliq);
+  if (!corte) return false;
+  return new Date(instante).getTime() >= corte.getTime();
+}
 
 /**
  * Elige la preliquidación destino de una recepción: la abierta de la especie cuya
@@ -21,12 +61,20 @@ import { enVentana, finDiaBogota, ventanaFin as calcularVentanaFin } from "./pre
  * Un ingreso anterior al primer ingreso solo entra mientras la preliquidación no
  * se haya liquidado (entonces la ventana se adelanta, ver `planearVentana`).
  *
- * @param {{abiertas: Array<object>, especie: string, fechaIngreso: string}} p
- * @returns {{ok: true, preliquidacionId: *} | {ok: false, motivo: "sin_preliquidacion"|"fuera_ventana"}}
+ * Con `instante` (el momento en que se cerró la recepción) el vínculo automático se cierra en el corte:
+ * una preliquidación cuyo corte efectivo RESULTANTE del vínculo (ver `corteCerroElVinculo`) ya llegó a ese
+ * instante no recibe la recepción, aunque su ventana (que dura hasta el fin del día siguiente) todavía la
+ * contenga; si otra candidata sí puede, se elige esa. Sin `instante` solo cuenta la ventana.
+ *
+ * @param {{abiertas: Array<object>, especie: string, fechaIngreso: string, instante?: Date|string|null}} p
+ * @returns {{ok: true, preliquidacionId: *} | {ok: false, motivo: "sin_preliquidacion"|"fuera_ventana"|"corte_cerrado"}}
  */
-export function elegirPreliquidacion({ abiertas, especie, fechaIngreso }) {
-  const candidatas = abiertas.filter((p) => p.especie === especie && p.estado === "abierta");
-  if (candidatas.length === 0) return { ok: false, motivo: "sin_preliquidacion" };
+export function elegirPreliquidacion({ abiertas, especie, fechaIngreso, instante = null }) {
+  const delaEspecie = abiertas.filter((p) => p.especie === especie && p.estado === "abierta");
+  if (delaEspecie.length === 0) return { ok: false, motivo: "sin_preliquidacion" };
+
+  const candidatas = instante == null ? delaEspecie : delaEspecie.filter((p) => !corteCerroElVinculo(p, instante, fechaIngreso));
+  if (candidatas.length === 0) return { ok: false, motivo: "corte_cerrado" };
 
   const contiene = (p) => {
     if (!p.fecha_primer_ingreso) return false;

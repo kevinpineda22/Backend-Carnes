@@ -606,8 +606,9 @@ const AVISOS_PRELIQUIDACION = {
     titulo: "Recepción sin preliquidación abierta",
     grave: false,
     texto:
-      "Se finalizó una recepción de taller y no hay una preliquidación abierta de su especie. " +
-      "La sede queda sin vincular y sin enviar hasta que se cree o se vincule a mano.",
+      "Se finalizó una recepción de taller y no hay una preliquidación abierta de su especie que siga recibiendo " +
+      "(no existe o ya pasó su cierre). " +
+      "La sede queda pendiente de vincular y sin enviar hasta que se cree otra, se extienda el cierre o se vincule a mano.",
     campos: ["recepcion_id", "fecha_ingreso"],
   },
   oficial_legacy: {

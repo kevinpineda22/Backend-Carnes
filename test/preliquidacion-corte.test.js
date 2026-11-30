@@ -104,6 +104,21 @@ test("alterna tardía: un servicio entre el corte automático y el manual no es 
   assert.equal(requiereCorreccionSaldoTardio({ ...igual, corteManual: "2026-11-21T19:00:00.000Z" }), false);
 });
 
+test("alterna tardía: un corte extendido después de liquidar no esconde un servicio cargado tras liquidar", () => {
+  const datos = {
+    servicio: "600000",
+    servicioAt: "2026-11-24T15:00:00.000Z",
+    servicioAplicado: "500000",
+    fechaPrimerIngreso: "2026-11-20",
+    liquidadaAt: "2026-11-21T19:05:00.000Z",
+    corteManual: "2026-11-25T23:00:00.000Z", // extendido tras liquidar
+  };
+  assert.equal(requiereAlternaTardia(datos), true);
+  assert.equal(requiereCorreccionSaldoTardio({ ...datos, servicio: "500000" }), true);
+  // Cargado antes de liquidar y antes del corte en vigor: sigue sin ser tardío.
+  assert.equal(requiereAlternaTardia({ ...datos, servicioAt: "2026-11-21T19:00:00.000Z", corteManual: "2026-11-21T19:04:00.000Z" }), false);
+});
+
 // ─── ventana con corte manual ──────────────────────────────────────────────
 
 test("planearVentana: un corte manual posterior alarga la ventana hasta el fin de su día", () => {
@@ -193,10 +208,11 @@ test("validar: exige ISO con desfase; un instante sin zona o basura es 422 corte
   }
 });
 
-test("validar: solo mientras está abierta y sin liquidar, y con primer ingreso", () => {
+test("validar: solo mientras está abierta (liquidada o no) y con primer ingreso", () => {
   const corte = "2026-11-21T14:00:00-05:00";
+  // Una preliquidación ya liquidada (pero abierta) admite mover su corte: sirve para extenderlo.
   const liquidada = validarCorteManual({ corte, preliq: preliq({ liquidada_at: "2026-11-21T02:31:00Z" }), ahora: AHORA });
-  assert.deepEqual([liquidada.ok, liquidada.estado, liquidada.codigo], [false, 409, "ya_liquidada"]);
+  assert.equal(liquidada.ok, true);
   for (const estado of ["cerrada", "anulada"]) {
     const r = validarCorteManual({ corte, preliq: preliq({ estado }), ahora: AHORA });
     assert.deepEqual([r.ok, r.estado, r.codigo], [false, 409, "no_abierta"], estado);

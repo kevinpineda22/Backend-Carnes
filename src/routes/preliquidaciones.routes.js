@@ -44,7 +44,7 @@ router.patch("/saldos/:saldoId", validators.actualizarSaldoPreliquidacion, Preli
 router.get("/:id", PreliquidacionesController.obtener);
 router.patch("/:id", validators.actualizarPreliquidacion, PreliquidacionesController.actualizar);
 
-// Cierre (corte) manual: fija o restablece (corte = null) mientras esté abierta y sin liquidar.
+// Cierre (corte) manual: fija o restablece (corte = null) mientras esté abierta (liquidada o no).
 router.put("/:id/corte", validators.fijarCortePreliquidacion, PreliquidacionesController.fijarCorte);
 
 router.put("/:id/gastos", validators.guardarGastosPreliquidacion, PreliquidacionesController.guardarGastos);
