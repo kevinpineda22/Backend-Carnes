@@ -13,6 +13,7 @@ const { construirPayloadBonificacion, bloqueosBonificacion, formatDecimal, padIt
 const { registrarBonificacion } = await import("../src/services/bonificacion.service.js");
 const { validators } = await import("../src/middleware/validators.js");
 const { documentoTransformaciones } = await import("../src/config/siesa.js");
+const { ENVIANDO_ABANDONADO_MS } = await import("../src/config/bonificacion.js");
 
 const SEDE = { id: 3, nombre: "Girardota Parque", codigo_co: "05", bodega_siesa: "00501", activo: true };
 const CLAVE = "11111111-2222-3333-4444-555555555555";
@@ -54,6 +55,7 @@ function deps() {
     siesaActivo: () => activo,
     siesaConfigurado: () => configurado,
     avisarFallo: async (fila) => avisos.push(fila.estado),
+    segundoPlano: async () => false,
     ahora: () => new Date("2026-12-02T03:30:00Z"), // 22:30 del 1 de diciembre en Bogotá
     log: { error() {}, warn() {} },
   };
@@ -202,6 +204,39 @@ test("una excepción al enviar se trata como incierta (sin_confirmar)", async ()
   siesa = new Error("boom");
   const r = await registrarBonificacion(ENTRADA, deps());
   assert.equal(r.estado, "sin_confirmar");
+});
+
+test("salió a SIESA pero no se pudo guardar el resultado: sin_confirmar y se avisa al admin", async () => {
+  const d = { ...deps(), finalizar: async () => { throw new Error("db caída"); } };
+  const r = await registrarBonificacion(ENTRADA, d);
+  assert.equal(r.estado, "sin_confirmar");
+  assert.equal(envios.length, 1);
+  assert.deepEqual(avisos, ["sin_confirmar"]);
+});
+
+test("el aviso al admin no bloquea la respuesta ni la rompe si falla", async () => {
+  let liberar;
+  const colgado = new Promise((res) => { liberar = res; });
+  let tarea;
+  const d = {
+    ...deps(),
+    avisarFallo: () => colgado,
+    segundoPlano: async (crear) => { tarea = crear(); return true; },
+  };
+  siesa = { ok: false, incierto: true, status: null, respuesta: null, error: "timeout" };
+  const r = await registrarBonificacion(ENTRADA, d); // no se cuelga esperando el correo
+  assert.equal(r.estado, "sin_confirmar");
+  liberar();
+  await tarea;
+
+  const roto = { ...deps(), avisarFallo: async () => { throw new Error("smtp"); }, segundoPlano: async () => false };
+  const r2 = await registrarBonificacion({ ...ENTRADA, idempotency_key: "otra-clave-distinta" }, roto);
+  assert.equal(r2.estado, "sin_confirmar");
+});
+
+test("un enviando se considera abandonado a los 15 minutos (maxDuration 300 s + margen)", () => {
+  assert.equal(ENVIANDO_ABANDONADO_MS, 15 * 60 * 1000);
+  assert.ok(ENVIANDO_ABANDONADO_MS > 300_000);
 });
 
 test("rechazo claro de SIESA: error, y la misma clave SÍ puede volver a intentar", async () => {

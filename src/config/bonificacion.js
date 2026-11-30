@@ -33,8 +33,13 @@ export const COSTO_UNITARIO_DEFECTO = 6500;
  */
 export const TIMEOUT_BONIFICACION_MS = 40_000;
 
-/** Un `enviando` más viejo que esto está trabado (la función murió): el admin lo puede resolver. */
-export const ENVIANDO_ABANDONADO_MS = 6 * 60 * 1000;
+/**
+ * Un `enviando` más viejo que esto está trabado (la función murió): el admin lo puede resolver.
+ * 15 min: la función de Vercel puede vivir hasta `maxDuration` (300 s = 5 min) y el reclamo
+ * es por `updated_at`; con 6 min un envío legítimo lento podía parecer abandonado. Se deja
+ * margen sobre los 5 min para no resolver a mano algo que todavía puede terminar.
+ */
+export const ENVIANDO_ABANDONADO_MS = 15 * 60 * 1000;
 
 /** Costo unitario efectivo: el de entorno si es un número positivo, si no el de defecto. */
 export function costoUnitarioBonificacion() {

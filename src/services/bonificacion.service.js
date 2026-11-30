@@ -75,6 +75,27 @@ async function avisarFallo(fila, sede, { enviarCorreo = sendEmail, destinatarios
   }
 }
 
+/** `waitUntil` del proyecto, con carga perezosa. `false` si no hay: el aviso corre sin registrarse. */
+async function segundoPlanoPorDefecto(crearTarea) {
+  const { waitUntilPorDefecto } = await import("./preliquidacionInmediato.js");
+  return waitUntilPorDefecto(crearTarea);
+}
+
+/**
+ * Manda el aviso al admin SIN bloquear la respuesta al celular. Se registra con `waitUntil`
+ * para que la función no se congele antes de que salga el correo; sin él corre sin esperarse.
+ * Nunca lanza.
+ */
+async function despacharAviso(d, fila, sede) {
+  const tarea = () => Promise.resolve(d.avisarFallo(fila, sede)).catch(() => {});
+  try {
+    if (await d.segundoPlano(tarea)) return;
+  } catch {
+    // Sin waitUntil: se manda igual, sin esperar.
+  }
+  tarea();
+}
+
 const DEPS_REALES = {
   verificarQr: SedeModel.verificarQr,
   leerSede: BonificacionModel.leerSede,
@@ -85,6 +106,7 @@ const DEPS_REALES = {
   siesaActivo,
   siesaConfigurado,
   avisarFallo,
+  segundoPlano: segundoPlanoPorDefecto,
   ahora: () => new Date(),
   log: console,
 };
@@ -183,7 +205,7 @@ export async function registrarBonificacion(entrada, overrides = {}) {
       referencia,
       error: "SIESA no está configurado en el servidor (faltan credenciales del conector). Avisale al administrador.",
     });
-    await d.avisarFallo(fila, sede);
+    await despacharAviso(d, fila, sede);
     return respuesta(fila, sede);
   }
 
@@ -224,10 +246,17 @@ export async function registrarBonificacion(entrada, overrides = {}) {
     // El envío ya salió (o no se sabe): si no se pudo guardar el resultado la fila queda
     // `enviando` y el admin la resuelve. Al celular se le dice la verdad: sin confirmar.
     d.log?.error?.(`[bonificacion] #${fila.id} salió a SIESA (${estado}) pero no se guardó el resultado: ${e.message}`);
-    return respuesta({ ...fila, estado: E.SIN_CONFIRMAR, referencia, error: "No se pudo guardar el resultado del envío." }, sede);
+    const sinGuardar = {
+      ...fila,
+      estado: E.SIN_CONFIRMAR,
+      referencia,
+      error: `El envío salió a SIESA (${estado}) pero no se pudo guardar el resultado: puede existir un CEI real sin registro confirmado.`,
+    };
+    await despacharAviso(d, sinGuardar, sede);
+    return respuesta({ ...sinGuardar, error: "No se pudo guardar el resultado del envío." }, sede);
   }
 
-  if (estado !== E.OK) await d.avisarFallo(fila, sede);
+  if (estado !== E.OK) await despacharAviso(d, fila, sede);
   return respuesta(fila, sede);
 }
 
