@@ -20,31 +20,35 @@ const RECEPCION_RES = {
   ],
 };
 
-test("valorVicerasSede: solo vísceras que descuentan, cantidad x costo_base en centavos", () => {
-  // 12,345 x 4500,5 = 55.558,6725 ; 3 x 9000 = 27.000 ; total 82.558,6725 -> 82.558,67
-  assert.equal(valorVicerasSede(RECEPCION_RES, "res"), 8255867n);
+test("valorVicerasSede: suma TODAS las vísceras (bonificación e informativo), cantidad x costo_base en centavos", () => {
+  // 12,345 x 4500,5 = 55.558,6725 ; 3 x 9000 = 27.000 ; 50 x 7000 = 350.000 (informativo)
+  // total 432.558,6725 -> 432.558,67
+  assert.equal(valorVicerasSede(RECEPCION_RES, "res"), 43255867n);
 });
 
-test("valorVicerasSede: paridad con consolidarLiquidacion/calcularCosteo (valorViceras)", () => {
+test("valorVicerasSede: las informativas suman, pero el flujo legado (consolidarLiquidacion) no cambia", () => {
+  const soloInformativas = { items: [{ tipo: "vicera", descripcion: "Hígado", cantidad: 50, costo_base: 7000, bloque: "informativo" }] };
+  assert.equal(valorVicerasSede(soloInformativas, "res"), 35000000n);
+
   const consolidado = consolidarLiquidacion({
     recepciones: [{ ...RECEPCION_RES, sede: "Sede 1" }],
     gastos: [{ valor: 1_000_000, signo: 1 }],
     bonificacionViceras: true,
   });
-  const valorEsperado = consolidado.sedes[0].costeo.valorViceras;
-  const cent = valorVicerasSede(RECEPCION_RES, "res");
-  assert.equal(Number(cent) / 100, valorEsperado);
+  assert.equal(consolidado.sedes[0].costeo.valorViceras, 82558.67);
+});
 
-  // y directo contra calcularCosteo con la misma lista
+test("valorVicerasSede: la parte de bonificación coincide con calcularCosteo (legado)", () => {
+  const bonificacion = { items: RECEPCION_RES.items.filter((i) => i.bloque !== "informativo") };
   const directo = calcularCosteo({
     items: RECEPCION_RES.items.filter((i) => i.tipo === "carne"),
     gastos: [{ valor: 1 }],
-    viceras: RECEPCION_RES.items
-      .filter((i) => i.tipo === "vicera" && i.bloque !== "informativo")
+    viceras: bonificacion.items
+      .filter((i) => i.tipo === "vicera")
       .map((i) => ({ cantidad: i.cantidad, precio: i.costo_base })),
     bonificacionViceras: true,
   });
-  assert.equal(Number(cent) / 100, directo.valorViceras);
+  assert.equal(Number(valorVicerasSede(bonificacion, "res")) / 100, directo.valorViceras);
 });
 
 test("valorVicerasSede: cerdo => 0 aunque haya renglones de víscera", () => {
@@ -61,6 +65,8 @@ test("valorVicerasSede: no hay deriva de float con muchos renglones", () => {
   const items = Array.from({ length: 1000 }, () => ({ tipo: "vicera", cantidad: 0.1, costo_base: 0.3 }));
   // 1000 x 0.03 = 30.00 exacto
   assert.equal(valorVicerasSede({ items }, "res"), 3000n);
+  const informativas = items.map((i) => ({ ...i, bloque: "informativo" }));
+  assert.equal(valorVicerasSede({ items: informativas }, "res"), 3000n);
 });
 
 // ─── valorRetomasSedes ──────────────────────────────────────────────────────

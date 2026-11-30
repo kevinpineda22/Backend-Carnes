@@ -10,7 +10,6 @@
  * Puro: sin Supabase ni Express.
  */
 
-import { descuentaEnLiquidacion } from "./visceras.js";
 import { montoSedes, roundHalfAwayFromZero } from "./preliquidacionCosteo.js";
 
 const ESCALA_FACTOR = 6; // decimales con que se lee cada factor
@@ -37,9 +36,15 @@ function sumaProductosCent(pares) {
 }
 
 /**
- * Valor de las vísceras de una recepción de res que descuentan en la liquidación:
- * la misma lista de `consolidarLiquidacion` (`tipo === "vicera"` y
- * `descuentaEnLiquidacion`), valoradas cantidad x costo_base. Cerdo: 0.
+ * Valor de las vísceras de una recepción de res para la preliquidación: TODAS las
+ * vísceras (`tipo === "vicera"`, de cualquier `bloque`: bonificación e informativo),
+ * valoradas cantidad x costo_base. Cerdo: 0.
+ *
+ * Regla de negocio de la preliquidación: "en las vísceras está la utilidad", así que
+ * las once vísceras de res suman a la utilidad de la sede y bajan el costo de la
+ * carne. NO usa `descuentaEnLiquidacion`: esa función sigue decidiendo solo para el
+ * flujo legado de liquidaciones (`consolidarLiquidacion`), donde las informativas no
+ * descuentan.
  *
  * @param {{items?: Array}} recepcion
  * @param {"res"|"cerdo"} [especie="res"]
@@ -48,9 +53,7 @@ function sumaProductosCent(pares) {
 export function valorVicerasSede(recepcion, especie = "res") {
   if (especie === "cerdo") return 0n;
   const items = recepcion?.items ?? [];
-  const pares = items
-    .filter((i) => i.tipo === "vicera" && descuentaEnLiquidacion(i))
-    .map((i) => [i.cantidad, i.costo_base]);
+  const pares = items.filter((i) => i.tipo === "vicera").map((i) => [i.cantidad, i.costo_base]);
   return sumaProductosCent(pares);
 }
 

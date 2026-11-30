@@ -412,3 +412,46 @@ test("el recálculo no envía nada: ninguna RPC de reclamo ni cierre de envío",
     assert.deepEqual(rpcs.filter((x) => NOMBRES_DE_ENVIO.includes(x.nombre)), [], estado);
   }
 });
+
+// ─── Vísceras de res: TODAS suman a la utilidad (bonificación + informativo) ─
+
+/** Sede 11 bloqueada por utilidad negativa, con los números reales de la regla de negocio. */
+function escenarioVisceras({ conInformativas }) {
+  const vicera = (id, bloque, costoBase) => ({
+    id, recepcion_id: 101, tipo: "vicera", bloque, cantidad: "1", costo_base: costoBase, descripcion: "v", orden: 2,
+  });
+  tablas = {
+    carnes_preliquidaciones: [cabecera({ animales: 4, gasto_total_aplicado: "21670333.65" })],
+    carnes_preliquidacion_sedes: [
+      sede({ id: 11, estado: "bloqueada", motivo_bloqueo: "utilidad_negativa", gasto_sede: "21670333.65", animales: 4, costeo_animales: 4 }),
+    ],
+    carnes_preliquidacion_gastos: [], carnes_preliquidacion_saldos: [], carnes_preliquidacion_retomas: [],
+    carnes_recepciones: [{ id: 101, especie: "res", estado: "Aprobado" }],
+    carnes_recepcion_items: [
+      { id: 1, recepcion_id: 101, tipo: "carne", cantidad: "1", costo_base: "19757864.90", descripcion: "x", orden: 1 },
+      vicera(2, "bonificacion", "1441300"),
+      ...(conInformativas ? [vicera(3, "informativo", "771983")] : []),
+    ],
+  };
+}
+
+test("vísceras: con solo las 5 de bonificación la sede sigue bloqueada (utilidad -471.168,75)", async () => {
+  escenarioVisceras({ conInformativas: false });
+  await recalcular({}, null);
+  const [congelar] = rpcDe("carnes_preliq_congelar_sede");
+  assert.equal(congelar.args.p_plan.hacia, "bloqueada");
+  assert.equal(congelar.args.p_plan.utilidad, "-471168.75");
+  assert.equal(congelar.args.p_plan.valor_viceras, "1441300.00");
+});
+
+test("vísceras: con las 11 (informativas incluidas) una sede utilidad_negativa pasa a positiva y se recostea (+300.814,25)", async () => {
+  escenarioVisceras({ conInformativas: true });
+  await recalcular({}, null);
+  const [congelar] = rpcDe("carnes_preliq_congelar_sede");
+  assert.equal(congelar.args.p_plan.desde, "bloqueada");
+  assert.equal(congelar.args.p_plan.hacia, "lista_para_enviar");
+  assert.equal(congelar.args.p_plan.utilidad, "300814.25");
+  assert.equal(congelar.args.p_plan.valor_viceras, "2213283.00");
+  assert.equal(estadoDe(11), "lista_para_enviar");
+  assert.equal(tablas.carnes_preliquidacion_sedes[0].motivo_bloqueo, null);
+});
