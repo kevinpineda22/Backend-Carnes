@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 
 import { costearSede } from "../src/shared/preliquidacionCosteo.js";
 import { utilidadSede } from "../src/shared/utilidad.js";
-import { aCentavos, roundHalfAwayFromZero } from "../src/shared/preliquidacionCosteo.js";
+import {
+  aCentavos,
+  roundHalfAwayFromZero,
+  servicioCompraGlobal,
+  utilidadDeSede,
+} from "../src/shared/preliquidacionCosteo.js";
 import { calcularCosteo } from "../src/shared/costeo.js";
 
 /**
@@ -298,4 +303,71 @@ test("aporte que deja el costo real en exactamente 0 bloquea con costeo_invalido
   });
   assert.equal(r.costeoFinal.costoReal, 0);
   assert.deepEqual(r.bloqueos.map((b) => b.motivo), ["costeo_invalido"]);
+});
+
+// ─── Servicio de compra global (res) ────────────────────────────────────────
+
+test("global: servicio = utilidad total / 2 repartido por animales, sin sobrante", () => {
+  const r = servicioCompraGlobal(
+    [{ sedeId: 1, animales: 5 }, { sedeId: 2, animales: 2 }, { sedeId: 3, animales: 1 }],
+    { utilidadTotalCent: 1_000_001n, animales: 8 },
+  );
+  assert.equal(r.servicioTotalCent, 500_001n);
+  const suma = [...r.porSede.values()].reduce((a, b) => a + b, 0n);
+  assert.equal(suma, r.servicioTotalCent);
+  assert.equal(r.porSede.get("1"), roundHalfAwayFromZero(5n * 500_001n, 8n));
+});
+
+test("global: una sede ya enviada conserva su servicio fijo y las demás absorben la diferencia", () => {
+  const r = servicioCompraGlobal(
+    [{ sedeId: 1, animales: 2, servicioCentFijo: 999n }, { sedeId: 2, animales: 2 }],
+    { utilidadTotalCent: 4_000n, animales: 4 },
+  );
+  assert.equal(r.porSede.get("1"), 999n);
+  assert.equal(r.porSede.get("2"), 2_000n - 999n);
+});
+
+test("global res: costo real = gasto + servicio asignado, las vísceras NO se restan", () => {
+  const gastoSedeCent = 10_000_000_00n;
+  const r = costearSede({
+    items: ITEMS_RES,
+    gastoSedeCent,
+    especie: "res",
+    valorVicerasCent: 400_000_00n,
+    servicioCompraCent: 123_456_78n,
+  });
+  assert.equal(r.servicioCompraCent, 123_456_78n);
+  assert.equal(aCentavos(r.costeoFinal.costoReal), gastoSedeCent + 123_456_78n);
+  // La utilidad informativa sigue sumando las vísceras.
+  assert.equal(r.utilidadCent, COSTO_TEORICO_RES_CENT - gastoSedeCent + 400_000_00n);
+  assert.equal(r.plan.servicio_compra, "123456.78");
+});
+
+test("global res: una utilidad negativa de la sede no bloquea (lo decide la utilidad total)", () => {
+  const r = costearSede({
+    items: ITEMS_RES,
+    gastoSedeCent: COSTO_TEORICO_RES_CENT + 1_000_00n,
+    especie: "res",
+    servicioCompraCent: 50_00n,
+  });
+  assert.ok(r.utilidadCent < 0n);
+  assert.equal(r.bloqueos.some((b) => b.motivo === "utilidad_negativa"), false);
+});
+
+test("utilidadDeSede coincide con la utilidad de costearSede", () => {
+  const entrada = { items: ITEMS_RES, gastoSedeCent: 9_000_000_00n, especie: "res", valorVicerasCent: 300_000_00n };
+  assert.equal(utilidadDeSede(entrada).utilidadCent, costearSede(entrada).utilidadCent);
+});
+
+test("caso #21: 26 animales, gasto 112.685.735 + utilidad 14.907.792,42 / 2 = 120.139.631,21 repartido", () => {
+  const animales = [5, 2, 1, 3, 2, 3, 4, 2, 2, 2];
+  const gastoTotalCent = 112_685_735_00n;
+  const utilidadTotalCent = 14_907_792_42n;
+  const { servicioTotalCent, porSede } = servicioCompraGlobal(
+    animales.map((a, i) => ({ sedeId: i, animales: a })),
+    { utilidadTotalCent, animales: 26 },
+  );
+  assert.equal(gastoTotalCent + servicioTotalCent, 120_139_631_21n);
+  // Copacabana (5 de 26): 7.453.896,21 x 5/26.
+  assert.equal(porSede.get("0"), roundHalfAwayFromZero(5n * servicioTotalCent, 26n));
 });

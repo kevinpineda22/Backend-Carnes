@@ -228,38 +228,24 @@ export function desbloqueaServicioCero({ liquidadaAt, servicioPrecorte, servicio
 const centavosAPesos = (centavos) => Number(centavosATexto(centavos));
 
 /**
- * Costeo de una sede de la preliquidación. Envuelve `calcularCosteo` sin tocarlo:
- *
- *   1. costo teórico = `calcularCosteo` con `bonificacionViceras = false` (solo se
- *      lee `costoTeorico`), llevado a centavos.
- *   2. utilidad = `utilidadSede` (forma cerrada; suma el aporte: vísceras en res,
- *      retomas en cerdo).
- *   3. servicio de compra = utilidad / 2, una sola vez, mitad hacia afuera del cero.
- *   4. UNA pasada final de `calcularCosteo` con
- *        costo real = gasto de sede + servicio de compra - aporte
- *      y `bonificacionViceras = false`; esos renglones son los que se congelan y
- *      se envían. El aporte vuelve a bajar el costo de los cortes, como en el flujo
- *      legado (servicio de compra cargado a mano y vísceras/"Retomas" restadas del
- *      costo real). Algebraicamente el costo final total es
- *      (gasto + teórico - aporte) / 2.
- *
- * Bloqueos: utilidad < 0 -> `utilidad_negativa`; la advertencia
- * `factor_anula_costos` de la pasada final -> `costeo_invalido` (cubre también un
- * costo real <= 0 por un aporte desproporcionado, que da factor >= 1).
- *
- * @param {object} p
- * @param {Array} p.items renglones de carne `{cantidad, costo_base, ...}`
- * @param {bigint} p.gastoSedeCent gasto asignado a la sede (de `montoSedes`)
- * @param {"res"|"cerdo"} p.especie
- * @param {bigint} [p.valorVicerasCent]
- * @param {bigint} [p.valorRetomasCent]
+ * Especies cuyo servicio de compra se calcula sobre la preliquidación completa (regla de
+ * negocio de nov-2026, res): la utilidad TOTAL (que ya suma las vísceras) / 2 se suma al
+ * gasto global y ese total se reparte por la participación de cada sede en la compra
+ * (animales). Las vísceras ya no se restan del costo de los cortes: entran aparte (CEI).
+ * Las demás especies conservan la regla por sede (`costearSede` sin `servicioCompraCent`).
  */
-export function costearSede({ items, gastoSedeCent, especie, valorVicerasCent = 0n, valorRetomasCent = 0n }) {
-  const gastoSede = aBigIntEntero(gastoSedeCent, "gastoSedeCent");
+export const ESPECIES_SERVICIO_GLOBAL = new Set(["res"]);
 
+/**
+ * Costo teórico y utilidad de una sede (sin servicio de compra). Es el primer paso de
+ * `costearSede`; con servicio global se usa para sumar la utilidad de todas las sedes.
+ *
+ * @returns {{costoTeoricoCent: bigint, utilidadCent: bigint}}
+ */
+export function utilidadDeSede({ items, gastoSedeCent, especie, valorVicerasCent = 0n, valorRetomasCent = 0n }) {
+  const gastoSede = aBigIntEntero(gastoSedeCent, "gastoSedeCent");
   const teorico = calcularCosteo({ items, gastos: [], bonificacionViceras: false });
   const costoTeoricoCent = aCentavos(teorico.costoTeorico);
-
   const utilidadCent = utilidadSede({
     especie,
     costoTeoricoCent,
@@ -267,16 +253,89 @@ export function costearSede({ items, gastoSedeCent, especie, valorVicerasCent = 
     valorVicerasCent,
     valorRetomasCent,
   });
-  const servicioCompraCent = roundHalfAwayFromZero(utilidadCent, 2n);
+  return { costoTeoricoCent, utilidadCent };
+}
 
-  const aporteCent = aporteSede({ especie, valorVicerasCent, valorRetomasCent });
+/**
+ * Servicio de compra global repartido por sede: `round(utilidad total / 2)` distribuido con
+ * el mismo acumulado por animales de `montoSedes` (participación en la compra). Una sede ya
+ * enviada llega con `servicioCentFijo` y conserva lo que se le asignó.
+ *
+ * @param {Array<{sedeId: *, animales: number, servicioCentFijo?: bigint|null}>} sedesOrdenadas
+ * @param {{utilidadTotalCent: bigint, animales: number}} opciones
+ * @returns {{servicioTotalCent: bigint, porSede: Map<string, bigint>}}
+ */
+export function servicioCompraGlobal(sedesOrdenadas, { utilidadTotalCent, animales }) {
+  const servicioTotalCent = roundHalfAwayFromZero(aBigIntEntero(utilidadTotalCent, "utilidadTotalCent"), 2n);
+  const reparto = montoSedes(
+    sedesOrdenadas.map((s) => ({
+      sedeId: s.sedeId,
+      animales: s.animales,
+      gastoSedeCentFijo: s.servicioCentFijo ?? null,
+    })),
+    { gastoTotalCent: servicioTotalCent, animales },
+  );
+  return { servicioTotalCent, porSede: new Map(reparto.map((r) => [String(r.sedeId), r.gastoSedeCent])) };
+}
+
+/**
+ * Costeo de una sede de la preliquidación. Envuelve `calcularCosteo` sin tocarlo:
+ *
+ *   1. costo teórico y utilidad = `utilidadDeSede` (la utilidad suma el aporte:
+ *      vísceras en res, retomas en cerdo).
+ *   2. servicio de compra:
+ *      - por sede (sin `servicioCompraCent`): utilidad / 2, mitad hacia afuera del cero;
+ *      - global (con `servicioCompraCent`, ver `ESPECIES_SERVICIO_GLOBAL`): el que le tocó
+ *        a la sede en `servicioCompraGlobal`.
+ *   3. UNA pasada final de `calcularCosteo` (`bonificacionViceras = false`) con
+ *        por sede: costo real = gasto de sede + servicio de compra - aporte
+ *        global:   costo real = gasto de sede + servicio de compra
+ *      Esos renglones son los que se congelan y se envían.
+ *
+ * Bloqueos: por sede, utilidad < 0 -> `utilidad_negativa` (en modo global lo decide el
+ * llamador con la utilidad total); la advertencia `factor_anula_costos` de la pasada
+ * final -> `costeo_invalido` (cubre también un costo real <= 0).
+ *
+ * @param {object} p
+ * @param {Array} p.items renglones de carne `{cantidad, costo_base, ...}`
+ * @param {bigint} p.gastoSedeCent gasto asignado a la sede (de `montoSedes`)
+ * @param {"res"|"cerdo"} p.especie
+ * @param {bigint} [p.valorVicerasCent]
+ * @param {bigint} [p.valorRetomasCent]
+ * @param {bigint|null} [p.servicioCompraCent] servicio global ya repartido; activa el modo global
+ */
+export function costearSede({
+  items,
+  gastoSedeCent,
+  especie,
+  valorVicerasCent = 0n,
+  valorRetomasCent = 0n,
+  servicioCompraCent: servicioGlobalCent = null,
+}) {
+  const gastoSede = aBigIntEntero(gastoSedeCent, "gastoSedeCent");
+  const { costoTeoricoCent, utilidadCent } = utilidadDeSede({
+    items,
+    gastoSedeCent: gastoSede,
+    especie,
+    valorVicerasCent,
+    valorRetomasCent,
+  });
+
+  const global = servicioGlobalCent != null;
+  const servicioCompraCent = global
+    ? aBigIntEntero(servicioGlobalCent, "servicioCompraCent")
+    : roundHalfAwayFromZero(utilidadCent, 2n);
+
+  const aporteCent = global ? 0n : aporteSede({ especie, valorVicerasCent, valorRetomasCent });
   const costoRealCent = gastoSede + servicioCompraCent - aporteCent;
 
   const costeoFinal = calcularCosteo({
     items,
     gastos: [
       {
-        concepto: "Gasto de sede y servicio de compra, menos vísceras/retomas",
+        concepto: global
+          ? "Gasto de sede y servicio de compra (participación en la compra)"
+          : "Gasto de sede y servicio de compra, menos vísceras/retomas",
         valor: centavosAPesos(costoRealCent),
       },
     ],
@@ -284,7 +343,7 @@ export function costearSede({ items, gastoSedeCent, especie, valorVicerasCent = 
   });
 
   const bloqueos = [];
-  if (utilidadCent < 0n) {
+  if (!global && utilidadCent < 0n) {
     bloqueos.push({
       motivo: "utilidad_negativa",
       detalle: `La utilidad de la sede es negativa (${centavosATexto(utilidadCent)}).`,

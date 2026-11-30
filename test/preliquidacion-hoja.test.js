@@ -193,9 +193,11 @@ test("hoja en vivo = lo que congela la liquidación (multi-sede con vísceras): 
       plan.items.map((x) => [x.id, x.costo_ajustado, x.costo_total]),
     );
   }
-  // costo real = gasto de sede + servicio de compra - vísceras (sede 11: 640000 + utilidad/2 - 50000).
+  // Res (servicio global): costo real = gasto de sede + servicio de compra; las vísceras ya no se restan.
   assert.equal(vivas[0].gasto_sede, "640000.00");
-  assert.ok(vivas[0].costo_real < Number(vivas[0].gasto_sede) + Number(vivas[0].servicio_compra));
+  for (const h of vivas) {
+    assert.equal(Number(h.costo_real), Number((Number(h.gasto_sede) + Number(h.servicio_compra)).toFixed(2)));
+  }
 });
 
 test("hoja congelada (tras liquidar) devuelve lo guardado y coincide con la hoja en vivo previa", async () => {

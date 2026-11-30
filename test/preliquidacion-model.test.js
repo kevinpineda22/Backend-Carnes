@@ -739,7 +739,9 @@ test("guardarConfig: exige servicio_por_animal > 0", async () => {
 
 // ─── obtener: utilidad por sede calculada en el backend (REQ-C3) ───────────
 
-const { gastoTotal, montoSedes, costearSede, centavosATexto } = await import(url("shared/preliquidacionCosteo.js"));
+const { gastoTotal, montoSedes, costearSede, centavosATexto, servicioCompraGlobal, utilidadDeSede } = await import(
+  url("shared/preliquidacionCosteo.js"),
+);
 const { valorVicerasSede, valorRetomasSedes } = await import(url("shared/preliquidacionFuentes.js"));
 
 const itemsCarne = (recepcionId, cantidad) => [
@@ -770,15 +772,23 @@ test("obtener (res): gasto_sede, utilidad y servicio_compra salen de las funcion
     [{ sedeId: 11, animales: 4 }, { sedeId: 12, animales: 6 }],
     { gastoTotalCent: g.gastoTotalCent, animales: 10 },
   );
-  const esperada = (sedeId, recepcionId) => {
+  const entrada = (sedeId, recepcionId) => {
     const items = tablas.carnes_recepcion_items.filter((i) => i.recepcion_id === recepcionId);
-    return costearSede({
+    return {
       items: items.filter((i) => i.tipo === "carne"),
       gastoSedeCent: montos.find((m) => m.sedeId === sedeId).gastoSedeCent,
       especie: "res",
       valorVicerasCent: valorVicerasSede({ items }, "res"),
-    }).plan;
+    };
   };
+  // Res: utilidad total / 2 repartida por animales (servicio global).
+  const utilidadTotalCent = utilidadDeSede(entrada(11, 101)).utilidadCent + utilidadDeSede(entrada(12, 102)).utilidadCent;
+  const servicio = servicioCompraGlobal(
+    [{ sedeId: 11, animales: 4 }, { sedeId: 12, animales: 6 }],
+    { utilidadTotalCent, animales: 10 },
+  ).porSede;
+  const esperada = (sedeId, recepcionId) =>
+    costearSede({ ...entrada(sedeId, recepcionId), servicioCompraCent: servicio.get(String(sedeId)) }).plan;
 
   assert.equal(r.calculo.gasto_total, centavosATexto(g.gastoTotalCent));
   for (const [sedeId, recepcionId] of [[11, 101], [12, 102]]) {
@@ -792,6 +802,20 @@ test("obtener (res): gasto_sede, utilidad y servicio_compra salen de las funcion
   }
   // Las vísceras de res entran a la utilidad (no son cero).
   assert.notEqual(r.sedes.find((x) => x.id === 11).valor_viceras, "0.00");
+});
+
+test("obtener (res): con vinculación parcial la sede recibe TODO el servicio de su utilidad (denominador = sedes costeables)", async () => {
+  tablas.carnes_preliquidacion_sedes = [sede({ id: 11, recepcion_id: 101, animales: 4, orden: 1 })];
+  tablas.carnes_recepciones = [recepcion({ id: 101 })];
+  tablas.carnes_recepcion_items = [...itemsCarne(101, 100)];
+
+  const r = await Modelo.obtener(1);
+  const s = r.sedes.find((x) => x.id === 11);
+  const utilidadCent = BigInt(s.utilidad.replace(".", ""));
+  const servicioCent = BigInt(s.servicio_compra.replace(".", ""));
+  assert.ok(utilidadCent > 0n);
+  // Media utilidad completa (redondeo hacia afuera del cero), no 4/10 de ella.
+  assert.equal(servicioCent, (utilidadCent + 1n) / 2n);
 });
 
 test("obtener (cerdo): la utilidad usa las retomas repartidas por animales, no vísceras", async () => {

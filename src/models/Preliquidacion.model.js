@@ -6,8 +6,11 @@ import {
   costearSede,
   desbloqueaServicioCero,
   ErrorDatosCosteo,
+  ESPECIES_SERVICIO_GLOBAL,
   gastoTotal,
   montoSedes,
+  servicioCompraGlobal,
+  utilidadDeSede,
 } from "../shared/preliquidacionCosteo.js";
 import { valorRetomasSedes, valorVicerasSede } from "../shared/preliquidacionFuentes.js";
 import { randomUUID } from "node:crypto";
@@ -1082,16 +1085,55 @@ async function calcular({ cabecera, gastos, saldos, sedes: sedesTodas, retomas, 
       : [],
   );
 
-  for (const s of costeables) {
+  const entradas = costeables.map((s) => {
     const itemsSede = items.filter((i) => String(i.recepcion_id) === String(s.recepcion_id));
+    return {
+      sede: s,
+      costeo: {
+        items: itemsSede.filter(ES_PRODUCTO),
+        gastoSedeCent: montoPorSede.get(String(s.id)),
+        especie: cabecera.especie,
+        valorVicerasCent: valorVicerasSede({ items: itemsSede }, cabecera.especie),
+        valorRetomasCent: retomasPorSede.get(String(s.id)) ?? 0n,
+      },
+    };
+  });
+
+  // Res: la utilidad total / 2 se reparte por participación en la compra (ver ESPECIES_SERVICIO_GLOBAL).
+  // Límite conocido: el servicio de una sede depende de las demás; una sede ya congelada no se recostea
+  // si después cambia otra (p. ej. una bloqueada que se libera). El flujo normal liquida todas juntas al corte.
+  let servicioPorSede = null;
+  let bloqueoGlobal = null;
+  if (ESPECIES_SERVICIO_GLOBAL.has(cabecera.especie) && entradas.length > 0) {
+    const utilidadTotalCent = entradas.reduce((acc, e) => acc + utilidadDeSede(e.costeo).utilidadCent, 0n);
+    servicioPorSede = servicioCompraGlobal(
+      entradas.map(({ sede }) => ({
+        sedeId: sede.id,
+        animales: Number(sede.animales),
+        servicioCentFijo:
+          ESTADOS_CON_MONTO_FIJO.has(sede.estado) && sede.servicio_compra != null ? aCentavos(sede.servicio_compra) : null,
+      })),
+      // Denominador: los animales de las sedes que aportan utilidad, para repartir el 100 % de ese servicio
+      // (con la cabecera completa, una vinculación parcial dejaría servicio sin asignar).
+      { utilidadTotalCent, animales: entradas.reduce((acc, { sede }) => acc + Number(sede.animales), 0) },
+    ).porSede;
+    if (utilidadTotalCent < 0n) {
+      bloqueoGlobal = {
+        motivo: "utilidad_negativa",
+        detalle: `La utilidad total de la preliquidación es negativa (${centavosATexto(utilidadTotalCent)}).`,
+      };
+    }
+  }
+
+  for (const { sede: s, costeo: entrada } of entradas) {
     const costeo = costearSede({
-      items: itemsSede.filter(ES_PRODUCTO),
-      gastoSedeCent: montoPorSede.get(String(s.id)),
-      especie: cabecera.especie,
-      valorVicerasCent: valorVicerasSede({ items: itemsSede }, cabecera.especie),
-      valorRetomasCent: retomasPorSede.get(String(s.id)) ?? 0n,
+      ...entrada,
+      servicioCompraCent: servicioPorSede ? servicioPorSede.get(String(s.id)) : null,
     });
-    porSede.set(String(s.id), { ...costeo.plan, bloqueos: costeo.bloqueos });
+    // Una sede ya enviada conserva sus montos: el bloqueo por utilidad total solo frena a las que faltan.
+    const bloqueos =
+      bloqueoGlobal && !ESTADOS_CON_MONTO_FIJO.has(s.estado) ? [bloqueoGlobal, ...costeo.bloqueos] : costeo.bloqueos;
+    porSede.set(String(s.id), { ...costeo.plan, bloqueos });
     detalle.set(String(s.id), costeo.costeoFinal);
   }
   return { gasto, resumen, porSede, detalle };

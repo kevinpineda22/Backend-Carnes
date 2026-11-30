@@ -56,7 +56,7 @@ const item = (id, recepcionId, costoBase = "1000000") => ({
 });
 
 /** Una sola sede (la 4 animales) en el estado dado, más una segunda enviada de 6 animales. */
-function escenario({ estado, extra = {}, costoBase = "1000000", cab = {} } = {}) {
+function escenario({ estado, extra = {}, costoBase = "1000000", costoBaseOtra, cab = {} } = {}) {
   tablas = {
     carnes_preliquidaciones: [cabecera(cab)],
     carnes_preliquidacion_sedes: [
@@ -65,7 +65,7 @@ function escenario({ estado, extra = {}, costoBase = "1000000", cab = {} } = {})
     ],
     carnes_preliquidacion_gastos: [], carnes_preliquidacion_saldos: [], carnes_preliquidacion_retomas: [],
     carnes_recepciones: [{ id: 101, especie: "res", estado: "Aprobado" }, { id: 102, especie: "res", estado: "Enviado_SIESA" }],
-    carnes_recepcion_items: [item(1, 101, costoBase), item(2, 102)],
+    carnes_recepcion_items: [item(1, 101, costoBase), item(2, 102, costoBaseOtra)],
   };
 }
 
@@ -300,13 +300,14 @@ const casos = [
   { nombre: "bloqueada(servicio_cero) -> calculada", estado: "bloqueada", extra: { motivo_bloqueo: "servicio_cero", gasto_sede: null }, esperado: "calculada" },
   { nombre: "bloqueada(armado_invalido) -> calculada", estado: "bloqueada", extra: { motivo_bloqueo: "armado_invalido", gasto_sede: null }, esperado: "calculada" },
   { nombre: "bloqueada(costeo_invalido) -> calculada", estado: "bloqueada", extra: { motivo_bloqueo: "costeo_invalido", gasto_sede: null }, esperado: "calculada" },
-  { nombre: "calculada con utilidad negativa -> bloqueada(utilidad_negativa)", estado: "calculada", costoBase: "100", esperado: "bloqueada" },
-  { nombre: "bloqueada(utilidad_negativa) que sigue negativa -> bloqueada", estado: "bloqueada", extra: { motivo_bloqueo: "utilidad_negativa", gasto_sede: null }, costoBase: "100", esperado: "bloqueada" },
+  { nombre: "res: calculada con utilidad TOTAL negativa -> bloqueada(utilidad_negativa)", estado: "calculada", costoBase: "100", costoBaseOtra: "100", esperado: "bloqueada" },
+  { nombre: "res: bloqueada(utilidad_negativa) con utilidad TOTAL negativa -> bloqueada", estado: "bloqueada", extra: { motivo_bloqueo: "utilidad_negativa", gasto_sede: null }, costoBase: "100", costoBaseOtra: "100", esperado: "bloqueada" },
+  { nombre: "res: utilidad negativa de la sede compensada por el total -> calculada", estado: "calculada", costoBase: "100", esperado: "calculada" },
 ];
 
 for (const c of casos) {
   test(`recosteo: ${c.nombre}`, async () => {
-    escenario({ estado: c.estado, extra: c.extra, costoBase: c.costoBase });
+    escenario({ estado: c.estado, extra: c.extra, costoBase: c.costoBase, costoBaseOtra: c.costoBaseOtra });
     await recalcular({}, null, c.opciones);
     const congelar = rpcDe("carnes_preliq_congelar_sede").filter((r) => r.args.p_sede_id === 11);
     assert.equal(congelar.length, 1);
