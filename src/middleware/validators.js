@@ -566,6 +566,58 @@ const reintentarSiesaProveedorSchema = z.object({
 // un `<select>` en "Todos".
 const vacioASinFiltro = (v) => (v === "" || v === null ? undefined : v);
 
+// ─── Bonificación de chorizos ──────────────────────────────────────────────
+
+const crearBonificacionSchema = z.object({
+  qr_token: z
+    .string({
+      required_error: "Escaneá el código QR de la sede.",
+      invalid_type_error: "Escaneá el código QR de la sede.",
+    })
+    .trim()
+    .min(8, "El código quedó incompleto. Volvé a escanear.")
+    .max(64),
+  // Entero estricto: "2.5" o "1e2" no se aceptan como cantidad de unidades.
+  cantidad: z.coerce
+    .number({ invalid_type_error: "Escribí cuántas unidades son." })
+    .int("La cantidad debe ser un número entero.")
+    .min(1, "La cantidad debe ser al menos 1.")
+    .max(500, "La cantidad no puede pasar de 500 unidades."),
+  recibido_por: correo("El correo del recibidor no es válido.").optional(),
+  // Generada por el cliente (uuid) y conservada hasta el éxito: un doble toque o un
+  // reintento nunca crea dos documentos en SIESA.
+  idempotency_key: z
+    .string({
+      required_error: "Falta la clave del envío. Recargá la pantalla.",
+      invalid_type_error: "Falta la clave del envío. Recargá la pantalla.",
+    })
+    .trim()
+    .min(16, "La clave del envío no es válida.")
+    .max(64, "La clave del envío no es válida.")
+    .regex(/^[A-Za-z0-9_-]+$/, "La clave del envío no es válida."),
+});
+
+const verificarQrBonificacionSchema = crearBonificacionSchema.pick({ qr_token: true });
+
+const listarBonificacionesQuerySchema = z.object({
+  limite: z.preprocess(
+    vacioASinFiltro,
+    z.coerce.number().int().min(1).max(200).default(100),
+  ),
+  estado: z.preprocess(
+    vacioASinFiltro,
+    z.enum(["enviando", "ok", "error", "sin_confirmar", "apagado", "no_llego"]).optional(),
+  ),
+});
+
+const resolverBonificacionSchema = z.object({
+  resultado: z.enum(["ok", "no_llego"], {
+    errorMap: () => ({ message: "El resultado debe ser ok o no_llego." }),
+  }),
+  referencia: z.string().trim().min(1).max(20).optional(),
+  por: correo("El correo de quien resuelve no es válido.").optional(),
+});
+
 const idFiltro = (mensaje) =>
   z.preprocess(
     vacioASinFiltro,
@@ -906,6 +958,11 @@ export const validators = {
   editarEquivalenciaProveedor: validar(editarEquivalenciaProveedorSchema),
   agregarEquivalenciaProveedor: validar(agregarEquivalenciaProveedorSchema),
   corteAdicionalParams: validar(corteAdicionalParamsSchema, "params"),
+
+  crearBonificacion: validar(crearBonificacionSchema),
+  verificarQrBonificacion: validar(verificarQrBonificacionSchema),
+  listarBonificaciones: validar(listarBonificacionesQuerySchema, "query"),
+  resolverBonificacion: validar(resolverBonificacionSchema),
 
   abrirRecepcionProveedor: validar(abrirRecepcionProveedorSchema),
   guardarRecepcionProveedor: validar(guardarRecepcionProveedorSchema),

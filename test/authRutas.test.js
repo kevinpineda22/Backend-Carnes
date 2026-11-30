@@ -58,6 +58,10 @@ const ARCHIVOS_DE_RUTAS = {
   ],
   "desposte.routes.js": ["/desposte", (await import("../src/routes/desposte.routes.js")).default],
   "proveedores.routes.js": ["/proveedores", (await import("../src/routes/proveedores.routes.js")).default],
+  "bonificaciones.routes.js": [
+    "/bonificaciones",
+    (await import("../src/routes/bonificaciones.routes.js")).default,
+  ],
   "recibidores.routes.js": ["/recibidores", (await import("../src/routes/recibidores.routes.js")).default],
   "recepcionesProveedor.routes.js": [
     "/recepciones-proveedor",
@@ -97,6 +101,9 @@ const SIN_GUARD_DE_ADMIN = [
   "DELETE /recepciones/:id/items/:itemId",
   "POST /recepciones/:id/finalizar",
   // Recepciones de proveedor: flujo del recibidor.
+  // Bonificación de chorizos: el recibidor registra (basta con sesión); listar y resolver son de admin.
+  "POST /bonificaciones",
+  "POST /bonificaciones/verificar-qr",
   "POST /recepciones-proveedor/abrir",
   "GET /recepciones-proveedor/mias",
   "GET /recepciones-proveedor/en-curso",

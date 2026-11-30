@@ -247,6 +247,35 @@ export function bloqueoNotaCreditoProveedor(config = DOCUMENTO_NOTA_CREDITO_PROV
   );
 }
 
+// ─── Constantes del documento TRANSFORMACIONES_CARNES_DEV (bonificación de chorizos) ─
+//
+// El MISMO conector que usan las transformaciones de chicharrón en `siesa-pos-sync`
+// (transformacionCarnes.js): 259946 TRANSFORMACIONES_CARNES_DEV. Recibe un CEI
+// (clase 61, concepto 601) con el MOTIVO en cada movimiento; la bonificación de
+// chorizos lo manda con el motivo "04" (ver `config/bonificacion.js`).
+//
+// Se puede apuntar a otro conector sin tocar código con `BONIFICACION_ID_DOCUMENTO`
+// y `BONIFICACION_NOMBRE_DOCUMENTO` (se leen por llamada).
+export const DOCUMENTO_TRANSFORMACIONES_CARNES = {
+  idDocumento: "259946",
+  nombreDocumento: "TRANSFORMACIONES_CARNES_DEV",
+  tipoDto: "CEI",
+  claseDto: "61",
+  concepto: "601",
+  /** Unidad de negocio del movimiento: la misma de la CEA (003 = Carnes). */
+  unidadNegocio: DOCUMENTO_CARNES.unidadNegocio,
+};
+
+/** El conector de transformaciones con los overrides de entorno aplicados. */
+export function documentoTransformaciones() {
+  return {
+    ...DOCUMENTO_TRANSFORMACIONES_CARNES,
+    idDocumento: leer("BONIFICACION_ID_DOCUMENTO") || DOCUMENTO_TRANSFORMACIONES_CARNES.idDocumento,
+    nombreDocumento:
+      leer("BONIFICACION_NOMBRE_DOCUMENTO") || DOCUMENTO_TRANSFORMACIONES_CARNES.nombreDocumento,
+  };
+}
+
 /**
  * Con qué tercero puede entrar la entrada oficial.
  *

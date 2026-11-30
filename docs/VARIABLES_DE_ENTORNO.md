@@ -94,6 +94,18 @@ CARNES_AUTH=off
 # responde 409. Las sedes que quedaron en motivo_pendiente='inicial_pendiente' se
 # sanan solas en la siguiente corrida. Proveedores no cambia. Requiere sql/044.
 
+# ─── SIESA: bonificación de chorizos (requiere sql/047_bonificacion_chorizos.sql) ───
+# POST /api/bonificaciones manda al instante un CEI motivo 04 (ítem 17053) al conector
+# 259946 TRANSFORMACIONES_CARNES_DEV, el mismo de las transformaciones de chicharrón. Respeta
+# CARNES_SIESA_ACTIVO: apagado, la bonificación queda registrada como 'apagado' y NO se manda.
+# Todas opcionales:
+#   BONIFICACION_COSTO_UNITARIO     costo por unidad en COP (default 6500).
+#   BONIFICACION_ID_DOCUMENTO       id del conector (default 259946).
+#   BONIFICACION_NOMBRE_DOCUMENTO   nombre del conector (default TRANSFORMACIONES_CARNES_DEV).
+# Un timeout o 502/503/504 deja el envío 'sin_confirmar' (nunca se reintenta solo); el aviso por
+# correo sale a CARNES_MAIL_ADMIN. Frontend: VITE_CARNES_BONIFICACION (default activo; "false" lo oculta).
+BONIFICACION_COSTO_UNITARIO=6500
+
 # ─── SIESA: vísceras de res al cerrar la recepción ───────────────────────────
 # En true, cerrar una recepción de res manda sus vísceras a SIESA (un CEI por
 # recepción) en vez de esperar al ajuste de la liquidación. Necesita también

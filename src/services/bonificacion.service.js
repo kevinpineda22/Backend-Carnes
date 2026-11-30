@@ -1,0 +1,233 @@
+/**
+ * Bonificación de chorizos: registrar y mandar el CEI motivo 04 a SIESA al instante.
+ *
+ * Orquestación con dependencias inyectables (`deps`), para probar cada camino sin
+ * red ni Supabase. Las reglas puras viven en `shared/bonificacion.js`.
+ *
+ * Garantías:
+ *   · Idempotencia: la clave del cliente es UNIQUE. Repetir la misma petición nunca
+ *     crea otro CEI; devuelve el estado de la primera.
+ *   · Un fallo incierto (timeout, corte, 502/503/504) queda `sin_confirmar` y NO se
+ *     reintenta solo ni con la misma clave: SIESA pudo haberlo creado.
+ *   · Solo `error` (rechazo claro) y `apagado` (nunca salió) admiten volver a mandar
+ *     con la misma clave.
+ */
+
+import * as BonificacionModel from "../models/Bonificacion.model.js";
+import * as SedeModel from "../models/Sede.model.js";
+import { createError } from "../middleware/errorHandler.js";
+import { documentoTransformaciones, siesaActivo, siesaConfigurado } from "../config/siesa.js";
+import {
+  CANTIDAD_MAX,
+  CANTIDAD_MIN,
+  ITEM_BONIFICACION,
+  MOTIVO_BONIFICACION,
+  NOMBRE_ITEM_BONIFICACION,
+  TIMEOUT_BONIFICACION_MS,
+  UNIDAD_MEDIDA_BONIFICACION,
+  costoUnitarioBonificacion,
+} from "../config/bonificacion.js";
+import {
+  ESTADOS_BONIFICACION as E,
+  ESTADOS_REINTENTABLES,
+  bloqueosBonificacion,
+  construirPayloadBonificacion,
+  referenciaBonificacion,
+} from "../shared/bonificacion.js";
+import { mensajeVerificacionQr } from "../shared/aperturaProveedor.js";
+import { hoyBogota } from "../shared/fechaBogota.js";
+import { enviarASiesa } from "./siesa.service.js";
+import { destinatariosAdmin, sendEmail } from "./email.service.js";
+
+const esc = (v) =>
+  String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+/** Aviso al admin cuando una bonificación no quedó en SIESA. Best-effort: nunca lanza. */
+async function avisarFallo(fila, sede, { enviarCorreo = sendEmail, destinatarios = destinatariosAdmin, log = console } = {}) {
+  try {
+    const to = destinatarios();
+    if (!to.length) {
+      log.warn?.(`[bonificacion] ${fila.estado} #${fila.id}: ${fila.error} (CARNES_MAIL_ADMIN vacío, no se avisó por correo)`);
+      return;
+    }
+    const titulo = fila.estado === E.SIN_CONFIRMAR ? "Bonificación sin confirmar en SIESA" : "Bonificación NO llegó a SIESA";
+    const filas = [
+      ["Sede", sede?.nombre],
+      ["Cantidad", `${fila.cantidad} und (${NOMBRE_ITEM_BONIFICACION})`],
+      ["Registrada por", fila.recibido_por || "—"],
+      ["Estado", fila.estado],
+      ["Referencia", fila.referencia],
+      ["Detalle", fila.error],
+    ]
+      .map(([k, v]) => `<tr><td style="color:#6b7280;padding-right:12px;">${esc(k)}</td><td><strong>${esc(v)}</strong></td></tr>`)
+      .join("");
+    const aviso =
+      fila.estado === E.SIN_CONFIRMAR
+        ? "SIESA pudo haber creado el documento. Verificalo en SIESA antes de hacer nada y resolvelo desde el panel."
+        : "SIESA no lo recibió. Se puede volver a registrar.";
+    await enviarCorreo({
+      to,
+      subject: `${titulo} — ${sede?.nombre ?? ""} (#${fila.id})`,
+      html: `<div style="font-family:sans-serif"><h2>${esc(titulo)}</h2><p>${esc(aviso)}</p><table>${filas}</table></div>`,
+    });
+  } catch (e) {
+    log.error?.(`[bonificacion] no se pudo avisar el fallo #${fila?.id}: ${e.message}`);
+  }
+}
+
+const DEPS_REALES = {
+  verificarQr: SedeModel.verificarQr,
+  leerSede: BonificacionModel.leerSede,
+  insertar: BonificacionModel.insertar,
+  reclamar: BonificacionModel.reclamar,
+  finalizar: BonificacionModel.finalizar,
+  enviar: enviarASiesa,
+  siesaActivo,
+  siesaConfigurado,
+  avisarFallo,
+  ahora: () => new Date(),
+  log: console,
+};
+
+/** Cuerpo de la respuesta: lo que el celular necesita para decidir qué mostrar. */
+function respuesta(fila, sede, extra = {}) {
+  return {
+    estado: fila.estado,
+    referencia: fila.referencia ?? null,
+    error: fila.error ?? null,
+    bonificacion_id: fila.id,
+    cantidad: fila.cantidad,
+    sede: sede ? { id: sede.id, nombre: sede.nombre } : null,
+    ...extra,
+  };
+}
+
+/**
+ * @param {{qr_token: string, cantidad: number, recibido_por?: string, idempotency_key: string}} entrada
+ * @param {object} [overrides] dependencias (tests)
+ * @returns {Promise<object>} ver `respuesta`
+ */
+export async function registrarBonificacion(entrada, overrides = {}) {
+  const d = { ...DEPS_REALES, ...overrides };
+  const { qr_token, cantidad, recibido_por, idempotency_key } = entrada;
+
+  if (!Number.isInteger(cantidad) || cantidad < CANTIDAD_MIN || cantidad > CANTIDAD_MAX) {
+    throw createError(400, `La cantidad debe ser un entero entre ${CANTIDAD_MIN} y ${CANTIDAD_MAX}.`);
+  }
+  if (!String(idempotency_key || "").trim()) throw createError(400, "Falta la clave de idempotencia.");
+
+  // 1. La sede sale del QR. No hay sede tipeada.
+  const verificacion = await d.verificarQr(null, qr_token);
+  if (verificacion.estado !== "ok") {
+    const e = createError(409, mensajeVerificacionQr(verificacion), "QR_NO_VALIDO");
+    e.verificacion = verificacion;
+    throw e;
+  }
+  const sede = await d.leerSede(verificacion.sede.id);
+  if (!sede) throw createError(409, "La sede del QR ya no existe.", "QR_NO_VALIDO");
+
+  // 2. Bodega y C.O. configurados, o no se registra nada.
+  const bloqueos = bloqueosBonificacion({ sede, cantidad });
+  if (bloqueos.length) throw createError(409, bloqueos.join(" "), "SEDE_SIN_CONFIGURAR");
+
+  // 3. Reservar (idempotente por clave).
+  const costo = costoUnitarioBonificacion();
+  const activo = d.siesaActivo();
+  const { fila: reservada, creada } = await d.insertar({
+    idempotency_key,
+    sede_id: sede.id,
+    bodega_siesa: sede.bodega_siesa,
+    codigo_co: sede.codigo_co,
+    item: ITEM_BONIFICACION,
+    cantidad,
+    costo_unitario: costo,
+    fecha_documento: hoyBogota(d.ahora()),
+    recibido_por: recibido_por ?? null,
+    estado: activo ? E.ENVIANDO : E.APAGADO,
+    ...(activo ? {} : { error: "El envío a SIESA está apagado (CARNES_SIESA_ACTIVO): quedó registrada y NO se mandó." }),
+  });
+
+  let fila = reservada;
+  if (!creada) {
+    // Misma clave con otros datos: no es un reintento, es un error del cliente.
+    if (String(fila.sede_id) !== String(sede.id) || Number(fila.cantidad) !== cantidad) {
+      throw createError(
+        409,
+        "Esa clave de envío ya se usó con otra sede o cantidad. Volvé a confirmar para generar un envío nuevo.",
+        "CLAVE_REUTILIZADA",
+      );
+    }
+    // Solo lo que nunca salió a SIESA se puede volver a mandar; el resto devuelve lo que ya pasó.
+    if (!ESTADOS_REINTENTABLES.includes(fila.estado)) return respuesta(fila, sede, { repetido: true });
+    if (!activo) return respuesta(fila, sede, { repetido: true, mensaje: fila.error });
+    const reclamada = await d.reclamar(fila.id, ESTADOS_REINTENTABLES);
+    // Otra petición con la misma clave ganó: que ella resuelva.
+    if (!reclamada) return respuesta(fila, sede, { repetido: true });
+    fila = reclamada;
+  }
+
+  const referencia = referenciaBonificacion(fila.id);
+
+  // 4. SIESA apagado: registrada, no enviada. Se dice claro.
+  if (fila.estado === E.APAGADO) {
+    fila = await d.finalizar(fila.id, { referencia });
+    return respuesta(fila, sede, {
+      mensaje: "El envío a SIESA está apagado: la bonificación quedó registrada pero NO se mandó a SIESA.",
+    });
+  }
+
+  // 5. Credenciales: si faltan, es un error seguro (no salió nada).
+  if (!d.siesaConfigurado()) {
+    fila = await d.finalizar(fila.id, {
+      estado: E.ERROR,
+      referencia,
+      error: "SIESA no está configurado en el servidor (faltan credenciales del conector). Avisale al administrador.",
+    });
+    await d.avisarFallo(fila, sede);
+    return respuesta(fila, sede);
+  }
+
+  // 6. Mandar AL INSTANTE.
+  const documento = documentoTransformaciones();
+  const payload = construirPayloadBonificacion({
+    fecha: String(fila.fecha_documento).slice(0, 10),
+    codigoCo: fila.codigo_co,
+    bodega: fila.bodega_siesa,
+    cantidad,
+    costoUnitario: Number(fila.costo_unitario),
+    item: ITEM_BONIFICACION,
+    motivo: MOTIVO_BONIFICACION,
+    um: UNIDAD_MEDIDA_BONIFICACION,
+    documento,
+    referencia,
+  });
+
+  let r;
+  try {
+    r = await d.enviar(payload, { timeoutMs: TIMEOUT_BONIFICACION_MS, documento });
+  } catch (e) {
+    // Una excepción inesperada después de armar el pedido: no se sabe si salió.
+    r = { ok: false, incierto: true, status: null, respuesta: null, error: `Falla inesperada al enviar: ${e.message}` };
+  }
+
+  const estado = r.ok ? E.OK : r.incierto ? E.SIN_CONFIRMAR : E.ERROR;
+  const cambios = {
+    estado,
+    referencia,
+    error: r.ok ? null : r.error,
+    respuesta: r.respuesta ?? null,
+    enviado_at: d.ahora().toISOString(),
+  };
+  try {
+    fila = await d.finalizar(fila.id, cambios);
+  } catch (e) {
+    // El envío ya salió (o no se sabe): si no se pudo guardar el resultado la fila queda
+    // `enviando` y el admin la resuelve. Al celular se le dice la verdad: sin confirmar.
+    d.log?.error?.(`[bonificacion] #${fila.id} salió a SIESA (${estado}) pero no se guardó el resultado: ${e.message}`);
+    return respuesta({ ...fila, estado: E.SIN_CONFIRMAR, referencia, error: "No se pudo guardar el resultado del envío." }, sede);
+  }
+
+  if (estado !== E.OK) await d.avisarFallo(fila, sede);
+  return respuesta(fila, sede);
+}
+
