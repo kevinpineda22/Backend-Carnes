@@ -5,6 +5,9 @@ import test, { mock, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
+// El barrido respeta el interruptor del módulo (se lee en cada llamada): estas pruebas lo necesitan encendido.
+process.env.CARNES_PRELIQUIDACION = "on";
+
 const RAIZ = fileURLToPath(new URL("../src/", import.meta.url));
 const url = (p) => pathToFileURL(RAIZ + p).href;
 
@@ -14,6 +17,7 @@ let tablas = {};
 let rpcs = [];
 let respuestasRpc = [];
 let fallaLectura = null;
+let alRpc = null; // efecto simulado de una RPC sobre las tablas
 
 class Q {
   constructor(t) {
@@ -23,7 +27,8 @@ class Q {
   select() { return this; }
   eq(c, v) { this.f.push((r) => String(r[c]) === String(v)); return this; }
   is(c, v) { this.f.push((r) => (r[c] ?? null) === v); return this; }
-  gte(c, v) { this.f.push((r) => r[c] >= v); return this; }
+  gte(c, v) { this.f.push((r) => r[c] != null && r[c] >= v); return this; }
+  lte(c, v) { this.f.push((r) => r[c] != null && r[c] <= v); return this; }
   in(c, vs) { this.f.push((r) => vs.map(String).includes(String(r[c]))); return this; }
   order() { return this; }
   limit() { return this; }
@@ -39,6 +44,7 @@ const supabaseFalso = {
   from: (t) => new Q(t),
   rpc: async (nombre, args) => {
     rpcs.push({ nombre, args });
+    alRpc?.(nombre, args);
     const data = respuestasRpc.length ? respuestasRpc.shift() : { resultado: "vinculada", restantes: 0 };
     return { data, error: null };
   },
@@ -94,6 +100,7 @@ beforeEach(() => {
   rpcs = [];
   respuestasRpc = [];
   fallaLectura = null;
+  alRpc = null;
 });
 
 const falla = async (fn, estado, codigo) => {
@@ -349,6 +356,8 @@ test("barrerPendientes: si el corte ya pasó (o la preliquidación no está abie
     revisadas: 0,
     vinculadas: [],
     rechazadas: [],
+    pendientes_sin_revisar: 0,
+    presupuesto_agotado: false,
   });
   tablas.carnes_preliquidaciones = [liquidada({ corte_manual: EXTENDIDO, estado: "cerrada" })];
   await Modelo.barrerPendientes(1, { ahora: AHORA, leerPendientes, log: silencioso });
@@ -381,10 +390,144 @@ test("fijarCorte con el barrido real: extender una liquidada vincula la pendient
   tablas.carnes_recepciones = [recepcion({ id: 801, recibido_at: DESPUES })];
   respuestasRpc = [{ resultado: "ok", liquidada: true }, { resultado: "vinculada", restantes: 16 }];
   // La RPC de fijar_corte no corre de verdad: se simula su efecto sobre la cabecera.
-  tablas.carnes_preliquidaciones[0].corte_manual = EXTENDIDO;
+  alRpc = (nombre) => {
+    if (nombre === "carnes_preliq_fijar_corte") tablas.carnes_preliquidaciones[0].corte_manual = EXTENDIDO;
+  };
   const r = await Modelo.fijarCorte(1, "2026-11-24T18:00:00-05:00", { ahora: AHORA });
   assert.deepEqual(r.barrido.vinculadas, [{ recepcion_id: 801, resultado: "vinculada" }]);
   assert.deepEqual(rpcs.map((x) => x.nombre), ["carnes_preliq_fijar_corte", "carnes_preliq_vincular"]);
+});
+
+// ─── Fix de la ronda 1: corte resultante, población del barrido, presupuesto e interruptor ──────
+
+test("armarPlanVincular: preliquidación sin iniciar + recepción cerrada tras el corte de SU fecha => corte_cerrado", () => {
+  const sinIniciar = cabecera({ fecha_primer_ingreso: null, ventana_fin: null });
+  const armar = (instante) =>
+    Modelo.armarPlanVincular({
+      cabecera: sinIniciar,
+      recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: instante, animales: 4, especie: "res" },
+      sedes: [],
+      instante,
+    });
+  assert.deepEqual(armar(DESPUES), { ok: false, resultado: "corte_cerrado" });
+  const normal = armar(ANTES);
+  assert.equal(normal.ok, true);
+  assert.equal(normal.plan.mueve_fecha, true);
+  assert.equal(normal.plan.auto_instante, ANTES);
+});
+
+test("armarPlanVincular: un ingreso anterior que adelanta el primer ingreso se mide contra el corte de la fecha nueva", () => {
+  // Primer ingreso 23-nov; la recepción es del 21-nov y se cerró el 22-nov 10:00 Bogotá: el corte del 21-nov (22-nov 02:30Z) ya pasó.
+  const armar = (instante, extra = {}) =>
+    Modelo.armarPlanVincular({
+      cabecera: cabecera(extra),
+      recepcion: { id: 101, fechaIngreso: "2026-11-21", recibidoAt: instante, animales: 4, especie: "res" },
+      sedes: [],
+      instante,
+    });
+  assert.deepEqual(armar("2026-11-22T15:00:00.000Z"), { ok: false, resultado: "corte_cerrado" });
+  assert.equal(armar("2026-11-22T01:00:00.000Z").ok, true);
+  // Un corte manual vigente manda sobre la fecha adelantada.
+  assert.equal(armar("2026-11-22T15:00:00.000Z", { corte_manual: EXTENDIDO }).ok, true);
+  // Una liquidada no se adelanta: sigue el corte de su fecha actual (aquí aún abierto).
+  assert.equal(armar("2026-11-22T15:00:00.000Z", { liquidada_at: "2026-11-24T02:31:00.000Z" }).ok, true);
+});
+
+test("vincularRecepcion automático: sin iniciar + recepción tardía queda pendiente (409 corte_cerrado, sin RPC); si hay otra candidata, entra a esa", async () => {
+  tablas.carnes_preliquidaciones = [cabecera({ id: 3, fecha_primer_ingreso: null, ventana_fin: null })];
+  tablas.carnes_recepciones[0].recibido_at = DESPUES;
+  await falla(() => Modelo.vincularRecepcion(101), 409, "corte_cerrado");
+  assert.equal(rpcs.length, 0);
+
+  // Con una vigente además de la sin iniciar, la elegida es la que puede recibirla.
+  tablas.carnes_preliquidaciones = [
+    cabecera({ id: 3, fecha_primer_ingreso: null, ventana_fin: null }),
+    cabecera({ id: 4, fecha_primer_ingreso: "2026-11-24", ventana_fin: "2026-11-26T04:59:59.999Z" }),
+  ];
+  tablas.carnes_recepciones[0].fecha_ingreso = "2026-11-24";
+  tablas.carnes_recepciones[0].recibido_at = "2026-11-24T14:00:00.000Z";
+  await Modelo.vincularRecepcion(101);
+  assert.equal(rpcs[0].args.p_preliquidacion_id, 4);
+});
+
+test("vincularRecepcion automático: sin iniciar + recepción previa al corte de su fecha sí se vincula", async () => {
+  tablas.carnes_preliquidaciones = [cabecera({ id: 3, fecha_primer_ingreso: null, ventana_fin: null })];
+  await Modelo.vincularRecepcion(101);
+  assert.equal(rpcs[0].args.p_preliquidacion_id, 3);
+  assert.equal(rpcs[0].args.p_plan.mueve_fecha, true);
+});
+
+test("fijarCorte: el barrido recibe el corte efectivo ANTERIOR como cota inferior", async () => {
+  tablas.carnes_preliquidaciones = [liquidada()];
+  let opciones = null;
+  await Modelo.fijarCorte(1, "2026-11-24T18:00:00-05:00", {
+    ahora: AHORA,
+    barrer: async (id, o) => {
+      opciones = o;
+      return {};
+    },
+  });
+  assert.equal(opciones.corteAnterior.toISOString(), "2026-11-24T02:30:00.000Z");
+});
+
+test("leerPendientesDeVincular: solo recepciones cerradas desde el corte anterior (una desvinculada por un admin antes no se revincula)", async () => {
+  preliquidacionExtendida();
+  tablas.carnes_recepciones = [
+    recepcion({ id: 901, recibido_at: ANTES }), // desvinculada a mano: se cerró antes del corte anterior
+    recepcion({ id: 902, recibido_at: DESPUES }), // tardía: la dejó fuera el cierre
+    recepcion({ id: 903, recibido_at: null }),
+  ];
+  const cab = tablas.carnes_preliquidaciones[0];
+  const desde = new Date("2026-11-24T02:30:00.000Z");
+  assert.deepEqual((await Modelo.leerPendientesDeVincular(cab, { desde })).map((r) => r.id), [902]);
+  const r = await Modelo.barrerPendientes(1, { ahora: AHORA, corteAnterior: desde, log: silencioso });
+  assert.deepEqual(r.vinculadas, [{ recepcion_id: 902, resultado: "vinculada" }]);
+  assert.deepEqual(rpcs.map((x) => x.args.p_recepcion_id), [902]);
+});
+
+test("leerPendientesDeVincular: la ventana se filtra en la consulta (antes del límite)", async () => {
+  preliquidacionExtendida();
+  tablas.carnes_recepciones = [
+    recepcion({ id: 911, fecha_ingreso: "2026-11-22" }),
+    recepcion({ id: 912, fecha_ingreso: "2026-11-25" }),
+    recepcion({ id: 913, fecha_ingreso: "2026-11-24" }),
+  ];
+  const ids = (await Modelo.leerPendientesDeVincular(tablas.carnes_preliquidaciones[0])).map((r) => r.id);
+  assert.deepEqual(ids, [913]);
+});
+
+test("barrerPendientes: pasado el presupuesto no inicia más vínculos y lo informa", async () => {
+  preliquidacionExtendida();
+  tablas.carnes_recepciones = [recepcion({ id: 1001 }), recepcion({ id: 1002 }), recepcion({ id: 1003 })];
+  let t = 0;
+  const reloj = () => t;
+  const vincular = async () => {
+    t += 15_000; // cada vínculo tarda 15 s
+    return { resultado: "vinculada" };
+  };
+  const r = await Modelo.barrerPendientes(1, { ahora: AHORA, vincular, reloj, log: silencioso });
+  assert.equal(Modelo.PRESUPUESTO_BARRIDO_MS, 20_000);
+  assert.equal(r.revisadas, 3);
+  assert.equal(r.vinculadas.length, 2);
+  assert.equal(r.presupuesto_agotado, true);
+  assert.equal(r.pendientes_sin_revisar, 1);
+});
+
+test("barrerPendientes: dentro del presupuesto no marca nada sin revisar", async () => {
+  preliquidacionExtendida();
+  tablas.carnes_recepciones = [recepcion({ id: 1101 })];
+  const r = await Modelo.barrerPendientes(1, { ahora: AHORA, log: silencioso });
+  assert.equal(r.presupuesto_agotado, false);
+  assert.equal(r.pendientes_sin_revisar, 0);
+});
+
+test("barrerPendientes: con el módulo apagado no barre y lo dice", async () => {
+  preliquidacionExtendida();
+  tablas.carnes_recepciones = [recepcion({ id: 1201 })];
+  const r = await Modelo.barrerPendientes(1, { ahora: AHORA, apagado: () => "flag_apagado", log: silencioso });
+  assert.equal(r.omitido, "flag_apagado");
+  assert.equal(r.revisadas, 0);
+  assert.equal(rpcs.length, 0);
 });
 
 // ─── Mensajes ──────────────────────────────────────────────────────────────

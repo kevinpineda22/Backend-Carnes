@@ -18,7 +18,8 @@
 --   * carnes_preliq_crear         (base 039): reemplaza la guarda abierta_en_curso por una basada en el
 --                                  corte (sin primer ingreso, o aún antes del corte efectivo).
 --   * carnes_preliq_vincular      (base 043): resultado nuevo corte_cerrado cuando el plan trae
---                                  auto_instante >= corte efectivo, revisado bajo el lock de la cabecera.
+--                                  auto_instante >= corte efectivo RESULTANTE del vínculo (con la fecha de
+--                                  primer ingreso del plan), revisado bajo el lock de la cabecera.
 --   * carnes_preliq_fijar_corte   (base 042): acepta liquidadas abiertas (ya no devuelve ya_liquidada),
 --                                  toma el lock por especie de crear, devuelve corte_solapa y no toca
 --                                  servicio_precorte de una ya liquidada.
@@ -184,19 +185,6 @@ BEGIN
     RETURN jsonb_build_object('resultado', 'version_cambiada', 'motivo', v_motivo);
   END IF;
 
-  -- 048: el vínculo AUTOMÁTICO se cierra en el corte. Con auto_instante en el plan (el momento en que se
-  -- cerró la recepción; el vínculo manual del admin no lo manda) la recepción no entra si ese instante es
-  -- igual o posterior al corte efectivo de la preliquidación (corte_manual o 21:30 Bogotá del primer ingreso),
-  -- que aquí se lee bajo el lock de la cabecera: un corte movido por el admin entre la lectura de JS y esta
-  -- llamada manda la base. Una preliquidación sin primer ingreso aún no tiene corte.
-  v_auto := NULLIF(p_plan->>'auto_instante', '')::TIMESTAMPTZ;
-  IF v_auto IS NOT NULL
-     AND v_header.fecha_primer_ingreso IS NOT NULL
-     AND v_auto >= carnes_preliq_corte_efectivo(v_header.fecha_primer_ingreso, v_header.corte_manual)
-  THEN
-    RETURN jsonb_build_object('resultado', 'corte_cerrado', 'preliquidacion_id', p_preliquidacion_id);
-  END IF;
-
   -- La ventana del plan debe contener la fecha de ingreso de la recepción. Una
   -- preliquidación ya liquidada no mueve su fecha de inicio.
   --
@@ -217,6 +205,20 @@ BEGIN
   END IF;
   v_fecha_ini := COALESCE((p_plan->>'fecha_primer_ingreso')::DATE, v_header.fecha_primer_ingreso);
   v_fin := COALESCE((p_plan->>'ventana_fin')::TIMESTAMPTZ, v_header.ventana_fin);
+
+  -- 048: el vínculo AUTOMÁTICO se cierra en el corte. Con auto_instante en el plan (el momento en que se
+  -- cerró la recepción; el vínculo manual del admin no lo manda) la recepción no entra si ese instante es
+  -- igual o posterior al corte efectivo que RESULTA del vínculo: el de la fecha de primer ingreso del plan
+  -- (la de la cabecera, o la que el vínculo fija o adelanta), con el corte_manual de la cabecera si existe.
+  -- Se lee aquí, bajo el lock de la cabecera: un corte movido por el admin entre la lectura de JS y esta
+  -- llamada manda la base.
+  v_auto := NULLIF(p_plan->>'auto_instante', '')::TIMESTAMPTZ;
+  IF v_auto IS NOT NULL
+     AND v_auto >= carnes_preliq_corte_efectivo(v_fecha_ini, v_header.corte_manual)
+  THEN
+    RETURN jsonb_build_object('resultado', 'corte_cerrado', 'preliquidacion_id', p_preliquidacion_id);
+  END IF;
+
   IF v_fecha_ini IS NULL
      OR v_fin IS NULL
      OR (v_mueve AND v_header.liquidada_at IS NOT NULL)
@@ -332,7 +334,8 @@ BEGIN
 
   -- 048: no se mueve el corte si otra preliquidación abierta de la especie, creada después, sigue
   -- vigente (sin primer ingreso aún o antes de su propio corte): serían dos recibiendo a la vez.
-  IF p_corte IS NOT NULL THEN
+  -- También al restablecer el automático cuando este queda después del corte vigente (extiende igual).
+  IF p_corte IS NOT NULL OR p_corte_automatico > COALESCE(v_header.corte_manual, p_corte_automatico) THEN
     SELECT id INTO v_otra
       FROM carnes_preliquidaciones
      WHERE especie = v_header.especie

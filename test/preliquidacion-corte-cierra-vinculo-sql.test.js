@@ -72,21 +72,24 @@ test("crear 048: solo cambia la guarda abierta_en_curso (basada en el corte, no 
   assert.equal(restaurada, vieja);
 });
 
-test("vincular 048: misma firma; único resultado nuevo corte_cerrado, revisado bajo el lock y antes de la ventana", () => {
+test("vincular 048: misma firma; único resultado nuevo corte_cerrado, bajo el lock y con el corte RESULTANTE del plan", () => {
   const nueva = cuerpo("carnes_preliq_vincular");
   const vieja = cuerpo("carnes_preliq_vincular", sql043);
   assert.equal(firma(nueva), firma(vieja));
   assert.deepEqual(resultados(nueva), [...resultados(vieja), "corte_cerrado"].sort());
   const n = normalizar(nueva);
   const lock = n.indexOf("FOR UPDATE");
+  const fechaIni = n.indexOf("v_fecha_ini := COALESCE((p_plan->>'fecha_primer_ingreso')::DATE");
   const check = n.indexOf("v_auto := NULLIF(p_plan->>'auto_instante', '')::TIMESTAMPTZ;");
-  const ventana = n.indexOf("v_mueve := COALESCE");
-  assert.ok(lock > 0 && check > lock && ventana > check);
+  const ventana = n.indexOf("IF v_fecha_ini IS NULL OR v_fin IS NULL");
+  assert.ok(lock > 0 && fechaIni > lock && check > fechaIni && ventana > check, "el corte se mide tras calcular v_fecha_ini y antes de la ventana");
   assert.ok(
     n.includes(
-      "IF v_auto IS NOT NULL AND v_header.fecha_primer_ingreso IS NOT NULL AND v_auto >= carnes_preliq_corte_efectivo(v_header.fecha_primer_ingreso, v_header.corte_manual) THEN RETURN jsonb_build_object('resultado', 'corte_cerrado', 'preliquidacion_id', p_preliquidacion_id); END IF;",
+      "IF v_auto IS NOT NULL AND v_auto >= carnes_preliq_corte_efectivo(v_fecha_ini, v_header.corte_manual) THEN RETURN jsonb_build_object('resultado', 'corte_cerrado', 'preliquidacion_id', p_preliquidacion_id); END IF;",
     ),
   );
+  // Ya no mide contra la fecha de la cabecera (una preliquidación sin iniciar no tendría corte).
+  assert.doesNotMatch(n, /carnes_preliq_corte_efectivo\(v_header\.fecha_primer_ingreso/);
 });
 
 test("vincular 048: sin el bloque del corte el cuerpo es exactamente el de 043 (el vínculo manual no cambia)", () => {
@@ -107,6 +110,8 @@ test("fijar_corte 048: misma firma, acepta liquidadas, toma el lock de crear y d
   assert.ok(n.includes("PERFORM pg_advisory_xact_lock(hashtext('preliq:' || v_especie));"));
   assert.ok(n.indexOf("pg_advisory_xact_lock") < n.indexOf("FOR UPDATE"), "primero el lock por especie, luego la cabecera");
   assert.ok(n.includes("AND id > p_id AND (fecha_primer_ingreso IS NULL OR now() < carnes_preliq_corte_efectivo(fecha_primer_ingreso, corte_manual))"));
+  // Restablecer el automático también revisa el solape cuando extiende el corte vigente.
+  assert.ok(n.includes("IF p_corte IS NOT NULL OR p_corte_automatico > COALESCE(v_header.corte_manual, p_corte_automatico) THEN SELECT id INTO v_otra"));
   // Conserva las guardas de 042.
   for (const regla of [
     "v_header.estado <> 'abierta'",

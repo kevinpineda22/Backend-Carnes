@@ -33,6 +33,34 @@ test("corteCerroElVinculo: el corte manual manda sobre el automático", () => {
   assert.equal(corteCerroElVinculo({ ...ABIERTA, corte_manual: "2026-12-01T20:00:00.000Z" }, "2026-12-01T21:00:00.000Z"), true);
 });
 
+test("corteCerroElVinculo con fechaIngreso: mide contra el corte que resulta del vínculo", () => {
+  const sinIniciar = { ...ABIERTA, fecha_primer_ingreso: null, ventana_fin: null };
+  // Sin iniciar: el corte sería el de la fecha de la recepción.
+  assert.equal(corteCerroElVinculo(sinIniciar, "2026-12-02T14:00:00.000Z", "2026-12-01"), true);
+  assert.equal(corteCerroElVinculo(sinIniciar, ANTES_DEL_CORTE, "2026-12-01"), false);
+  // No liquidada con ingreso anterior: se adelanta, el corte pasa al del 30-nov (1-dic 02:30Z).
+  assert.equal(corteCerroElVinculo(ABIERTA, "2026-12-01T10:00:00.000Z", "2026-11-30"), true);
+  assert.equal(corteCerroElVinculo(ABIERTA, "2026-12-01T10:00:00.000Z", "2026-12-01"), false);
+  // Liquidada: no se adelanta. Con corte manual, el manual manda.
+  assert.equal(corteCerroElVinculo({ ...ABIERTA, liquidada_at: "2026-12-02T02:31:00Z" }, "2026-12-01T10:00:00.000Z", "2026-11-30"), false);
+  assert.equal(corteCerroElVinculo({ ...ABIERTA, corte_manual: "2026-12-02T15:00:00.000Z" }, "2026-12-01T10:00:00.000Z", "2026-11-30"), false);
+});
+
+test("elegirPreliquidacion: una sin iniciar no recibe una recepción tardía; antes de su corte sí", () => {
+  const sinIniciar = { id: 12, especie: "res", estado: "abierta", fecha_primer_ingreso: null, ventana_fin: null, liquidada_at: null };
+  const tardia = { especie: "res", fechaIngreso: "2026-12-01", instante: "2026-12-02T14:00:00.000Z" };
+  assert.deepEqual(elegirPreliquidacion({ abiertas: [sinIniciar], ...tardia }), { ok: false, motivo: "corte_cerrado" });
+  assert.deepEqual(elegirPreliquidacion({ abiertas: [sinIniciar], ...tardia, instante: ANTES_DEL_CORTE }), {
+    ok: true,
+    preliquidacionId: 12,
+  });
+  // El ingreso anterior que adelantaría una preliquidación vigente también se rechaza por su corte resultante.
+  assert.equal(
+    elegirPreliquidacion({ abiertas: [ABIERTA], especie: "res", fechaIngreso: "2026-11-30", instante: "2026-12-01T10:00:00.000Z" }).motivo,
+    "corte_cerrado",
+  );
+});
+
 test("elegirPreliquidacion: pasado el corte la ventana ya no basta (misma noche y día siguiente)", () => {
   for (const instante of [EN_EL_CORTE, "2026-12-02T03:30:00.000Z", "2026-12-02T14:00:00.000Z"]) {
     assert.deepEqual(
@@ -125,6 +153,17 @@ test("validar: no se extiende si otra preliquidación abierta de la especie, pos
   ]) {
     assert.equal(validar(otra).ok, true, JSON.stringify(otra));
   }
+});
+
+test("validar: restablecer el automático también revisa el solape cuando extiende el corte vigente", () => {
+  const manualTemprano = liquidada({ fecha_primer_ingreso: "2026-11-21", corte_manual: "2026-11-21T14:00:00.000Z" });
+  const otra = { id: 8, especie: "res", estado: "abierta", fecha_primer_ingreso: null, corte_manual: null };
+  const r = validarCorteManual({ corte: null, preliq: manualTemprano, otras: [otra], ahora: AHORA_TARDE });
+  assert.deepEqual([r.ok, r.estado, r.codigo], [false, 409, "corte_solapa"]);
+  assert.equal(validarCorteManual({ corte: null, preliq: manualTemprano, otras: [], ahora: AHORA_TARDE }).ok, true);
+  // Si el manual vigente es posterior al automático, restablecer lo acorta: no extiende, no revisa solape.
+  const manualTarde = liquidada({ fecha_primer_ingreso: "2026-11-21", corte_manual: "2026-11-22T20:00:00.000Z" });
+  assert.equal(validarCorteManual({ corte: null, preliq: manualTarde, otras: [otra], ahora: AHORA_TARDE }).ok, true);
 });
 
 // ─── Camino inmediato: la recepción pendiente genera el aviso de recepción sin vincular ──

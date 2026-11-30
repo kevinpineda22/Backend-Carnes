@@ -135,7 +135,8 @@ export async function actualizar(req, res, next) {
  * PUT /api/preliquidaciones/:id/corte — Body: { corte: "<ISO con desfase>" | null }
  *
  * Fija el cierre a mano (instante futuro, hasta 7 días después del automático) o, con `null`,
- * restablece la regla automática. Solo mientras la preliquidación está abierta y sin liquidar.
+ * restablece la regla automática. Mientras la preliquidación esté abierta (liquidada o no: en una liquidada
+ * sirve para extenderlo). La respuesta incluye `barrido`: las recepciones vinculadas al mover el cierre.
  */
 export async function fijarCorte(req, res, next) {
   try {

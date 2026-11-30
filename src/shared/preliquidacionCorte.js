@@ -15,7 +15,8 @@
  *  - Para restablecer, el corte automático no puede haber pasado ya (restablecer no debe
  *    liquidar de golpe).
  *  - No se mueve si otra preliquidación abierta de la especie, creada después, sigue vigente (sin primer
- *    ingreso o antes de su propio corte): serían dos recibiendo recepciones a la vez.
+ *    ingreso o antes de su propio corte): serían dos recibiendo recepciones a la vez. Restablecer el automático
+ *    también lo revisa cuando el corte resultante queda después del vigente.
  *  - Con el corte nuevo, la ventana resultante debe seguir conteniendo a todas las
  *    recepciones ya vinculadas (si se restablece o se adelanta el corte y la ventana se
  *    acorta, una recepción ya vinculada quedaría fuera).
@@ -107,7 +108,11 @@ export function validarCorteManual({ corte, preliq, sedes = [], otras = [], ahor
     );
   }
 
-  if (corte !== null) {
+  // El solape se revisa siempre que el corte efectivo RESULTANTE se mueva hacia adelante: un corte manual
+  // nuevo, o restablecer el automático cuando este es posterior al manual vigente (también extiende).
+  const corteResultante = corteManual ?? corteAutomatico;
+  const corteVigente = corteDePreliquidacion(preliq);
+  if (corte !== null || corteResultante.getTime() > corteVigente.getTime()) {
     const ahoraDate = new Date(ahoraMs);
     const solapa = otras
       .filter((o) => o.id !== preliq.id && o.especie === preliq.especie && o.estado === "abierta" && o.id > preliq.id)
