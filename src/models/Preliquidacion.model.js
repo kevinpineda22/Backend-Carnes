@@ -1792,7 +1792,7 @@ export async function procesarSede(sede, contexto = {}) {
 
   let envio;
   try {
-    envio = await enviar(sede.recepcion_id, { por, terceroId, timeoutMs });
+    envio = await enviar(sede.recepcion_id, { por, terceroId, timeoutMs, preliquidacionId: sede.preliquidacion_id });
   } catch (error) {
     // No se sabe si SIESA llegó a recibir algo: la sede queda `enviando` y se recupera por
     // abandono (la idempotencia de sql/010 evita el doble envío).

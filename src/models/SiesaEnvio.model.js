@@ -692,6 +692,7 @@ async function ejecutarEnvio({
   terceroId,
   timeoutMs,
   alArmar,
+  preliquidacionId = null,
 }) {
   // Talleres ya no manda la inicial: ninguna ruta puede llegar a armarla ni a mandarla.
   if (tipo === TIPO_ENVIO.INICIAL) {
@@ -708,6 +709,7 @@ async function ejecutarEnvio({
     // La inicial no se frena por un producto sin homologar: sube el resto y deja
     // la novedad. La oficial sigue bloqueando (ver `armarEntradaDirecta`).
     omitirSinCodigo: tipo === TIPO_ENVIO.INICIAL,
+    preliquidacionId,
   });
   alArmar?.(armado);
   return registrarYEnviar({
@@ -950,10 +952,11 @@ export async function reintentarInicial() {
  * migración. `armadoBloqueos` lista lo que impidió armar el documento (sin llamar a SIESA).
  *
  * @param {number|string} recepcionId
- * @param {{por?: string, terceroId?: string, timeoutMs?: number}} [opciones]
+ * @param {{por?: string, terceroId?: string, timeoutMs?: number, preliquidacionId?: number}} [opciones]
+ *   `preliquidacionId` va en las notas del documento (con la especie de la recepción).
  * @returns {Promise<{fila: object, armadoBloqueos: string[]}>}
  */
-export async function enviarOficialRecepcion(recepcionId, { por, terceroId, timeoutMs } = {}) {
+export async function enviarOficialRecepcion(recepcionId, { por, terceroId, timeoutMs, preliquidacionId = null } = {}) {
   const recepcion = await cargarRecepcion(recepcionId);
   const inicial = await ultimoEnvio(recepcionId, TIPO_ENVIO.INICIAL);
   let armadoBloqueos = [];
@@ -964,6 +967,7 @@ export async function enviarOficialRecepcion(recepcionId, { por, terceroId, time
     referenciaInicial: inicial?.referencia ?? undefined,
     terceroId,
     timeoutMs,
+    preliquidacionId,
     alArmar: (armado) => {
       armadoBloqueos = [...armado.bloqueos];
     },

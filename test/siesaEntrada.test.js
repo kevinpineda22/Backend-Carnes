@@ -7,6 +7,7 @@ import {
   fechaSiesa,
   coMovimiento,
   TIPO_ENVIO,
+  detalleNotas,
 } from "../src/shared/siesaEntrada.js";
 
 /** Configuración completa, como va a estar en el .env. Valores de ejemplo. */
@@ -87,6 +88,37 @@ test("inicial: cabecera con las seis variables del conector", () => {
   assert.match(d.NOTAS, /ENTRADA INICIAL/);
   assert.match(d.NOTAS, /TC INI R23/);
   assert.match(d.NOTAS, /RECEPCION #23/);
+});
+
+test("oficial de una sede de preliquidación: las notas llevan el número y la especie", () => {
+  const { payload } = armarEntradaDirecta({
+    recepcion: { ...RECEPCION, especie: "res" },
+    items: ITEMS,
+    tipo: TIPO_ENVIO.OFICIAL,
+    consecutivo: 1002,
+    config: CONFIG,
+    preliquidacionId: 21,
+  });
+  const notas = payload.Documentos[0].NOTAS;
+  assert.match(notas, /^TALLER DE CARNES - ENTRADA OFICIAL - PRELIQUIDACION #21 RES - RECEPCION #23 /);
+  assert.ok(notas.length <= 255);
+});
+
+test("oficial sin preliquidación: las notas no cambian", () => {
+  const { payload } = armarEntradaDirecta({
+    recepcion: { ...RECEPCION, especie: "cerdo" },
+    items: ITEMS,
+    tipo: TIPO_ENVIO.OFICIAL,
+    consecutivo: 1002,
+    config: CONFIG,
+  });
+  assert.doesNotMatch(payload.Documentos[0].NOTAS, /PRELIQUIDACION/);
+});
+
+test("detalleNotas: cerdo en mayúsculas y sin especie no deja espacio colgando", () => {
+  assert.equal(detalleNotas({ id: 5, especie: "cerdo" }, { nombre: "San Juan" }, 20), "PRELIQUIDACION #20 CERDO - RECEPCION #5 San Juan");
+  assert.equal(detalleNotas({ id: 5 }, { nombre: "San Juan" }, 20), "PRELIQUIDACION #20 - RECEPCION #5 San Juan");
+  assert.equal(detalleNotas({ id: 5 }, { nombre: "San Juan" }), "RECEPCION #5 San Juan");
 });
 
 test("inicial: un movimiento por renglón con cantidad, al costo base", () => {

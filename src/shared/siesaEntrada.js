@@ -183,6 +183,17 @@ export function notasDocumento(nota, detalle, referencia) {
   return [nota, detalle, referencia].filter(Boolean).join(" - ").slice(0, LARGO_NOTAS);
 }
 
+/**
+ * Detalle de las notas de UNA recepción. En la oficial de una sede de preliquidación lleva antes el número
+ * de la preliquidación y la especie: "PRELIQUIDACION #21 RES - RECEPCION #234 Copacabana Principal".
+ */
+export function detalleNotas(recepcion, sede, preliquidacionId = null) {
+  const deRecepcion = `RECEPCION #${recepcion?.id} ${sede?.nombre ?? ""}`.trim();
+  if (preliquidacionId == null || preliquidacionId === "") return deRecepcion;
+  const especie = String(recepcion?.especie ?? "").trim().toUpperCase();
+  return [`PRELIQUIDACION #${preliquidacionId}${especie ? ` ${especie}` : ""}`, deRecepcion].join(" - ");
+}
+
 /** `2026-09-16` → `20260916`. El plano pide AAAAMMDD. */
 export function fechaSiesa(iso) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso ?? ""));
@@ -290,6 +301,7 @@ export function armarEntradaDirecta({
   config = {},
   referenciaInicial,
   omitirSinCodigo = false,
+  preliquidacionId = null,
 }) {
   const bloqueos = [];
   const novedades = [];
@@ -416,7 +428,7 @@ export function armarEntradaDirecta({
     ),
     NOTAS: notasDocumento(
       NOTA[tipo] ?? "TALLER DE CARNES",
-      `RECEPCION #${recepcion?.id} ${sede.nombre ?? ""}`.trim(),
+      detalleNotas(recepcion, sede, preliquidacionId),
       referencia,
     ),
   };

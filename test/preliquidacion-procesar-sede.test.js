@@ -125,7 +125,7 @@ test("envío ok: cierra con el mismo token, hacia enviada y recepción Enviado_S
   assert.equal(cierre.p_plan.recepcion_estado, "Enviado_SIESA");
   assert.equal(cierre.p_plan.campos.envio_id, 500);
   assert.equal("estado" in cierre.p_plan.campos, false);
-  assert.deepEqual(enviados[0], { recepcionId: 101, opciones: { por: "cron", terceroId: undefined, timeoutMs: 20000 } });
+  assert.deepEqual(enviados[0], { recepcionId: 101, opciones: { por: "cron", terceroId: undefined, timeoutMs: 20000, preliquidacionId: 1 } });
   assert.equal(r.resultado, "enviada");
   assert.ok(r.efectos.some((e) => e.tipo === "intentar_autocierre"));
 });
