@@ -27,6 +27,13 @@ router.post("/recepciones/:id/inicial", SiesaController.reintentarInicial);
 // Las vísceras de res salen al cerrar la recepción (CARNES_SIESA_VISCERAS_AL_CIERRE).
 // Esto es el reintento manual cuando aquel envío falló.
 router.post("/recepciones/:id/visceras", SiesaController.reintentarViscerasRecepcion);
+// El CEI de vísceras de la recepción se anuló a mano en SIESA: se libera para reenviarlo o para
+// liberar la recepción de su lote ya enviado (sql/046 rechaza vísceras vigentes).
+router.post(
+  "/recepciones/:id/visceras/anular",
+  validators.anularViscerasRecepcion,
+  SiesaController.anularViscerasRecepcion,
+);
 
 // La oficial la dispara el admin desde la liquidación costeada.
 router.get("/liquidaciones/:id/previsualizar", SiesaController.previsualizarOficial);

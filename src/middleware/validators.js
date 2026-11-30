@@ -1348,6 +1348,21 @@ export const validators = {
 
   // Anular una preliquidación ya enviada a SIESA (sql/046): confirmación explícita de que los oficiales ya se
   // anularon a mano en SIESA, más el motivo (trazabilidad).
+  anularViscerasRecepcion: validar(
+    z
+      .object({
+        confirmo_anulacion_siesa: z.literal(true, {
+          errorMap: () => ({ message: "Confirme que el documento de vísceras ya se anuló en SIESA." }),
+        }),
+        motivo: z
+          .string({ required_error: "Escriba el motivo de la anulación.", invalid_type_error: "El motivo no es válido." })
+          .trim()
+          .min(3, "Escriba el motivo de la anulación.")
+          .max(500, "El motivo no puede pasar de 500 caracteres."),
+        por: z.string().optional(),
+      })
+      .strict(),
+  ),
   anularPreliquidacionEnviada: validar(
     z
       .object({

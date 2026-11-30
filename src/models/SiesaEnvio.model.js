@@ -3132,6 +3132,44 @@ export async function anularAjusteVisceras(liquidacionId, { recepcionId, por, mo
   return { anulados: anulados.map((a) => ({ id: a.id, referencia: a.referencia })) };
 }
 
+/**
+ * El admin confirma que el CEI de vísceras de UNA recepción (tipo `visceras_recepcion`, el que sale al
+ * cerrarla) ya se anuló a mano en SIESA: el envío vigente pasa a `anulado`. Así la recepción se puede
+ * liberar de su lote ya enviado (sql/046 rechaza `visceras_vigentes`) y las vísceras se pueden volver a
+ * mandar con el reintento. No toca SIESA. Un envío `enviando` reciente se respeta (sigue en vuelo).
+ *
+ * @param {number|string} recepcionId
+ * @param {{por?: string|null, motivo?: string|null}} [p]
+ * @returns {Promise<{anulados: Array<{id: number, referencia: string}>}>}
+ */
+export async function anularViscerasRecepcion(recepcionId, { por = null, motivo = null } = {}) {
+  const marca = {
+    estado: "anulado",
+    anulado_por: por || null,
+    anulado_at: new Date().toISOString(),
+    motivo_anulacion: String(motivo ?? "").trim() || null,
+  };
+  const limite = new Date(Date.now() - ENVIANDO_ABANDONADO_MS).toISOString();
+  const base = () =>
+    supabase.from(TABLA).update(marca).eq("tipo", TIPO_VISCERAS_RECEPCION).eq("recepcion_id", recepcionId);
+
+  const [cerrados, abandonados] = await Promise.all([
+    base().in("estado", ["ok", "duplicado", "sin_confirmar"]).select("id, referencia"),
+    base().eq("estado", "enviando").lt("enviado_at", limite).select("id, referencia"),
+  ]);
+  const e = cerrados.error || abandonados.error;
+  if (e) fallarSiFaltaMigracion(e, "No se pudo anular el envío de vísceras", MIGRACIONES);
+
+  const anulados = [...(cerrados.data || []), ...(abandonados.data || [])];
+  if (!anulados.length) {
+    throw createError(409, "Esa recepción no tiene un envío de vísceras para anular (o está en curso).");
+  }
+  console.log(
+    `↩️  Vísceras recepción #${recepcionId}: ${anulados.map((a) => a.referencia).join(", ")} anulado por ${por || "—"}.`,
+  );
+  return { anulados: anulados.map((a) => ({ id: a.id, referencia: a.referencia })) };
+}
+
 // ─── Vísceras POR RECEPCIÓN (tipo visceras_recepcion, sql/025) ──────────────
 //
 // Con CARNES_SIESA_VISCERAS_AL_CIERRE las vísceras de res salen al cerrar la

@@ -80,6 +80,22 @@ export async function reintentarViscerasRecepcion(req, res, next) {
 }
 
 /**
+ * POST /api/siesa/recepciones/:id/visceras/anular — { confirmo_anulacion_siesa: true, motivo }
+ * El admin confirma que el CEI de vísceras de la recepción ya se anuló a mano en SIESA.
+ */
+export async function anularViscerasRecepcion(req, res, next) {
+  try {
+    const data = await SiesaEnvio.anularViscerasRecepcion(req.params.id, {
+      por: quienHace(req, req.body?.por, "por"),
+      motivo: req.body?.motivo,
+    });
+    res.json({ ok: true, ...data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
  * POST /api/siesa/liquidaciones/:id/visceras/reenviar
  * { recepcion_ids, eliminado_en_siesa, por, motivo? } — manda las vísceras de
  * esas recepciones. Las modificadas exigen `eliminado_en_siesa: true` (el

@@ -368,3 +368,30 @@ test("anularOficialRecepcion: un enviando ABANDONADO sí se anula", async () => 
   const r = await M.anularOficialRecepcion(2, { por: "x" });
   assert.deepEqual(r.anulados.map((e) => e.id), [70]);
 });
+
+// ─── anularViscerasRecepcion ───────────────────────────────────────────────
+
+test("anularViscerasRecepcion: el CEI vigente de la recepción pasa a anulado y el de otra no se toca", async () => {
+  nuevo();
+  db.carnes_siesa_envios.push(
+    { id: 50, tipo: "visceras_recepcion", estado: "ok", recepcion_id: 2, referencia: "TC VISC R2", enviado_at: "2026-11-20T02:00:00Z" },
+    { id: 51, tipo: "visceras_recepcion", estado: "ok", recepcion_id: 3, referencia: "TC VISC R3", enviado_at: "2026-11-20T02:00:00Z" },
+  );
+  const r = await M.anularViscerasRecepcion(2, { por: "admin@x", motivo: "rehacer preliquidación" });
+  assert.deepEqual(r.anulados, [{ id: 50, referencia: "TC VISC R2" }]);
+  const e50 = db.carnes_siesa_envios.find((e) => e.id === 50);
+  assert.equal(e50.estado, "anulado");
+  assert.equal(e50.anulado_por, "admin@x");
+  assert.equal(e50.motivo_anulacion, "rehacer preliquidación");
+  assert.equal(db.carnes_siesa_envios.find((e) => e.id === 51).estado, "ok");
+  assert.equal(db.carnes_siesa_envios.find((e) => e.id === 1).estado, "ok", "la inicial no se toca");
+});
+
+test("anularViscerasRecepcion: sin CEI vigente (o uno en vuelo reciente) -> 409", async () => {
+  nuevo();
+  db.carnes_siesa_envios.push({
+    id: 52, tipo: "visceras_recepcion", estado: "enviando", recepcion_id: 2, referencia: "TC VISC R2", enviado_at: new Date().toISOString(),
+  });
+  await assert.rejects(M.anularViscerasRecepcion(2, { por: "a" }), (err) => err.statusCode === 409 || err.status === 409);
+  assert.equal(db.carnes_siesa_envios.find((e) => e.id === 52).estado, "enviando");
+});
