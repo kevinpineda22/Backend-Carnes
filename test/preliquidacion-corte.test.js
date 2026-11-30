@@ -193,10 +193,11 @@ test("validar: exige ISO con desfase; un instante sin zona o basura es 422 corte
   }
 });
 
-test("validar: solo mientras está abierta y sin liquidar, y con primer ingreso", () => {
+test("validar: solo mientras está abierta (liquidada o no) y con primer ingreso", () => {
   const corte = "2026-11-21T14:00:00-05:00";
+  // Una preliquidación ya liquidada (pero abierta) admite mover su corte: sirve para extenderlo.
   const liquidada = validarCorteManual({ corte, preliq: preliq({ liquidada_at: "2026-11-21T02:31:00Z" }), ahora: AHORA });
-  assert.deepEqual([liquidada.ok, liquidada.estado, liquidada.codigo], [false, 409, "ya_liquidada"]);
+  assert.equal(liquidada.ok, true);
   for (const estado of ["cerrada", "anulada"]) {
     const r = validarCorteManual({ corte, preliq: preliq({ estado }), ahora: AHORA });
     assert.deepEqual([r.ok, r.estado, r.codigo], [false, 409, "no_abierta"], estado);

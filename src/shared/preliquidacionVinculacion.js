@@ -9,9 +9,28 @@
  * `estado`, `motivoBloqueo`, `liberadaAt`.
  */
 
-import { enVentana, finDiaBogota, ventanaFin as calcularVentanaFin } from "./preliquidacionTiempo.js";
+import {
+  corteDePreliquidacion,
+  enVentana,
+  finDiaBogota,
+  ventanaFin as calcularVentanaFin,
+} from "./preliquidacionTiempo.js";
 
 // ─── elegirPreliquidacion ──────────────────────────────────────────────────
+
+/**
+ * ¿El corte de la preliquidación ya cerró el vínculo automático para este instante? Una preliquidación sin
+ * primer ingreso no tiene corte (todavía no empezó), así que nunca está cerrada. El instante igual al corte
+ * ya está cerrado: a partir de ahí la corrida programada liquida (`debeLiquidar`).
+ *
+ * @param {object} preliq fila de `carnes_preliquidaciones` (`fecha_primer_ingreso`, `corte_manual`)
+ * @param {Date|string|number} instante
+ */
+export function corteCerroElVinculo(preliq, instante) {
+  const corte = corteDePreliquidacion(preliq);
+  if (!corte) return false;
+  return new Date(instante).getTime() >= corte.getTime();
+}
 
 /**
  * Elige la preliquidación destino de una recepción: la abierta de la especie cuya
@@ -21,12 +40,19 @@ import { enVentana, finDiaBogota, ventanaFin as calcularVentanaFin } from "./pre
  * Un ingreso anterior al primer ingreso solo entra mientras la preliquidación no
  * se haya liquidado (entonces la ventana se adelanta, ver `planearVentana`).
  *
- * @param {{abiertas: Array<object>, especie: string, fechaIngreso: string}} p
- * @returns {{ok: true, preliquidacionId: *} | {ok: false, motivo: "sin_preliquidacion"|"fuera_ventana"}}
+ * Con `instante` (el momento en que se cerró la recepción) el vínculo automático se cierra en el corte:
+ * una preliquidación cuyo corte efectivo ya llegó a ese instante no recibe la recepción, aunque su ventana
+ * (que dura hasta el fin del día siguiente) todavía la contenga. Sin `instante` solo cuenta la ventana.
+ *
+ * @param {{abiertas: Array<object>, especie: string, fechaIngreso: string, instante?: Date|string|null}} p
+ * @returns {{ok: true, preliquidacionId: *} | {ok: false, motivo: "sin_preliquidacion"|"fuera_ventana"|"corte_cerrado"}}
  */
-export function elegirPreliquidacion({ abiertas, especie, fechaIngreso }) {
-  const candidatas = abiertas.filter((p) => p.especie === especie && p.estado === "abierta");
-  if (candidatas.length === 0) return { ok: false, motivo: "sin_preliquidacion" };
+export function elegirPreliquidacion({ abiertas, especie, fechaIngreso, instante = null }) {
+  const delaEspecie = abiertas.filter((p) => p.especie === especie && p.estado === "abierta");
+  if (delaEspecie.length === 0) return { ok: false, motivo: "sin_preliquidacion" };
+
+  const candidatas = instante == null ? delaEspecie : delaEspecie.filter((p) => !corteCerroElVinculo(p, instante));
+  if (candidatas.length === 0) return { ok: false, motivo: "corte_cerrado" };
 
   const contiene = (p) => {
     if (!p.fecha_primer_ingreso) return false;

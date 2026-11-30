@@ -2,7 +2,8 @@
  * Corte manual de la preliquidación: validación PURA (no lee el reloj ni la base).
  *
  * El admin puede fijar el instante del corte (cierre) mientras la preliquidación siga
- * abierta y sin liquidar, o restablecer la regla automática (`corte = null`). La RPC
+ * abierta (liquidada o no: en una ya liquidada sirve para extenderlo y dejar entrar a las recepciones
+ * que llegaron tarde), o restablecer la regla automática (`corte = null`). La RPC
  * `carnes_preliq_fijar_corte` revalida lo que depende del estado y del reloj de la base
  * bajo el lock de la cabecera; aquí se decide el resto y se arma el plan que ella escribe.
  *
@@ -13,12 +14,14 @@
  *  - No puede pasar de 7 días después del corte automático (evita un año mal tecleado).
  *  - Para restablecer, el corte automático no puede haber pasado ya (restablecer no debe
  *    liquidar de golpe).
+ *  - No se mueve si otra preliquidación abierta de la especie, creada después, sigue vigente (sin primer
+ *    ingreso o antes de su propio corte): serían dos recibiendo recepciones a la vez.
  *  - Con el corte nuevo, la ventana resultante debe seguir conteniendo a todas las
  *    recepciones ya vinculadas (si se restablece o se adelanta el corte y la ventana se
  *    acorta, una recepción ya vinculada quedaría fuera).
  */
 
-import { corteEfectivo, enVentana } from "./preliquidacionTiempo.js";
+import { corteDePreliquidacion, corteEfectivo, enVentana } from "./preliquidacionTiempo.js";
 import { ventanaConCorte } from "./preliquidacionVinculacion.js";
 
 export const MAX_DIAS_CORTE_MANUAL = 7;
@@ -50,16 +53,14 @@ const rechazo = (estado, codigo, mensaje) => ({ ok: false, estado, codigo, mensa
  * @param {Array<{recepcionId?: *, recepcion_id?: *, fechaIngreso?: string, recepcion?: {fecha_ingreso?: string}|null}>} [p.sedes]
  *   sedes vinculadas (con su recepción) a las que la ventana nueva debe seguir dando cabida
  * @param {Date} p.ahora
+ * @param {Array<object>} [p.otras] otras preliquidaciones de la especie (se filtran las abiertas y posteriores)
  * @param {number} [p.diasVentana=2]
  * @returns {{ok: true, corteManual: Date|null, corteAutomatico: Date, corteEfectivo: Date, ventanaFin: Date}
  *   | {ok: false, estado: number, codigo: string, mensaje: string}}
  */
-export function validarCorteManual({ corte, preliq, sedes = [], ahora, diasVentana = 2 }) {
+export function validarCorteManual({ corte, preliq, sedes = [], otras = [], ahora, diasVentana = 2 }) {
   if (preliq.estado !== "abierta") {
     return rechazo(409, "no_abierta", "La preliquidación no está abierta: ya no se puede cambiar su cierre.");
-  }
-  if (preliq.liquidada_at) {
-    return rechazo(409, "ya_liquidada", "La preliquidación ya fue liquidada: ya no se puede cambiar su cierre.");
   }
   if (!preliq.fecha_primer_ingreso) {
     return rechazo(
@@ -104,6 +105,22 @@ export function validarCorteManual({ corte, preliq, sedes = [], ahora, diasVenta
       "corte_automatico_pasado",
       `El cierre automático (${formatoBogota(corteAutomatico)}) ya pasó: indique una nueva fecha y hora futuras.`,
     );
+  }
+
+  if (corte !== null) {
+    const ahoraDate = new Date(ahoraMs);
+    const solapa = otras
+      .filter((o) => o.id !== preliq.id && o.especie === preliq.especie && o.estado === "abierta" && o.id > preliq.id)
+      .filter((o) => !o.fecha_primer_ingreso || ahoraDate.getTime() < corteDePreliquidacion(o).getTime())
+      .sort((a, b) => a.id - b.id)[0];
+    if (solapa) {
+      return rechazo(
+        409,
+        "corte_solapa",
+        `No se puede extender el cierre: la preliquidación #${solapa.id} de la misma especie, creada después, sigue recibiendo recepciones. ` +
+          "Espere a que llegue su cierre o anúlela antes de extender este.",
+      );
+    }
   }
 
   const ventanaFin = ventanaConCorte(preliq.fecha_primer_ingreso, diasVentana, corteManual);
