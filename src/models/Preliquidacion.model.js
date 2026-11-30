@@ -543,7 +543,7 @@ export async function listar({ especie, estado } = {}) {
 // `obtener` va más abajo, junto al cálculo que comparte con `previsualizar`.
 
 /** Crea la cabecera con `carnes_preliq_crear` y devuelve la preliquidación completa. */
-export async function crear(especie, datos = {}, { por = null } = {}) {
+export async function crear(especie, datos = {}, { por = null, barrer = barrerAlCrear } = {}) {
   if (!ESPECIES.includes(especie)) throw createError(400, "La especie debe ser res o cerdo.");
   const pDatos = {
     animales: datos.animales,
@@ -557,7 +557,9 @@ export async function crear(especie, datos = {}, { por = null } = {}) {
     pDatos.servicio_precorte = datos.servicio;
   }
   const respuesta = exigirOk(await llamarRpc("carnes_preliq_crear", { p_especie: especie, p_datos: pDatos }));
-  return obtener(respuesta.preliquidacion_id);
+  // Las recepciones que se cerraron cuando no había preliquidación abierta entran ahora (ver `barrerAlCrear`).
+  const barrido = await barrer(respuesta.preliquidacion_id);
+  return { ...(await obtener(respuesta.preliquidacion_id)), barrido };
 }
 
 const CAMPOS_ANTES_DE_CONGELAR = ["animales", "animal_en_pie", "servicio_por_animal", "tercero_id"];
@@ -790,6 +792,68 @@ export async function barrerPendientes(
     resultado.error = "No se pudieron revisar las recepciones pendientes; vincúlelas a mano.";
   }
   return resultado;
+}
+
+/** Tope hacia atrás del cierre (`recibido_at`) que mira el barrido al crear cuando no hay preliquidación anterior. */
+export const DIAS_BARRIDO_AL_CREAR = 2;
+
+/**
+ * Recepciones que el barrido al CREAR una preliquidación intenta vincular: las finalizadas de la especie sin
+ * preliquidación ni liquidación, cerradas (`recibido_at`) después del corte efectivo de la preliquidación anterior
+ * de la especie (no anulada; sin ella, en los últimos `DIAS_BARRIDO_AL_CREAR` días) y con ingreso HOY (Bogotá). Son
+ * las que se cerraron cuando no había ninguna preliquidación abierta que las recibiera. Una cerrada antes de ese corte
+ * ya tuvo su preliquidación (o un admin la desvinculó a propósito) y no se toca. Solo las de hoy: la de un día anterior
+ * tendría como corte las 21:30 de ese día, ya pasado, y el vínculo la rechazaría (se vincula a mano). Más antiguas
+ * primero, como el vínculo automático.
+ *
+ * Límite conocido: una recepción de hoy que un admin vinculó a mano a la preliquidación anterior y luego desvinculó a
+ * propósito se vuelve a recoger (la base no guarda la desvinculación). Queda en `barrido.vinculadas`.
+ */
+export async function leerPendientesAlCrear(cabecera, { limite = MAX_BARRIDO, ahora = new Date() } = {}) {
+  const { data: previas, error: errorPrevia } = await supabase
+    .from(T_PRELIQ)
+    .select("*")
+    .eq("especie", cabecera.especie)
+    .neq("estado", "anulada")
+    .lt("id", cabecera.id)
+    .not("fecha_primer_ingreso", "is", null)
+    .order("id", { ascending: false })
+    .limit(1);
+  if (errorPrevia) throw new Error(`Error al leer la preliquidación anterior: ${errorPrevia.message}`);
+
+  const desdeFecha = new Date(new Date(ahora).getTime() - DIAS_BARRIDO_AL_CREAR * 24 * MS_HORA);
+  const corteAnterior = previas?.[0] ? corteDePreliquidacion(previas[0]) : null;
+  const desde = corteAnterior && corteAnterior.getTime() > desdeFecha.getTime() ? corteAnterior : desdeFecha;
+
+  const { data, error } = await supabase
+    .from(T_RECEPCIONES)
+    .select("*")
+    .eq("especie", cabecera.especie)
+    .eq("estado", ESTADOS.APROBADO)
+    .is("preliquidacion_id", null)
+    .is("liquidacion_id", null)
+    .gte("recibido_at", desde.toISOString())
+    .gte("fecha_ingreso", diaBogota(ahora))
+    .order("fecha_ingreso")
+    .order("recibido_at")
+    .order("id")
+    .limit(limite);
+  if (error) throw new Error(`Error al leer las recepciones pendientes: ${error.message}`);
+  return data || [];
+}
+
+/**
+ * Barrido al CREAR: vincula a la preliquidación nueva las recepciones que se cerraron antes de que existiera
+ * (`leerPendientesAlCrear`). Es `barrerPendientes` con otra lectura: mismas guardas (capacidad, ventana, versión y
+ * cierre del vínculo medido ahora: una recepción de un día cuyo corte de las 21:30 ya pasó no entra, se vincula a
+ * mano). Nunca lanza: crear la preliquidación no falla por el barrido.
+ */
+export async function barrerAlCrear(id, { ahora = new Date(), ...opciones } = {}) {
+  return barrerPendientes(id, {
+    ahora,
+    leerPendientes: (cabecera, { limite } = {}) => leerPendientesAlCrear(cabecera, { limite, ahora }),
+    ...opciones,
+  });
 }
 
 /**

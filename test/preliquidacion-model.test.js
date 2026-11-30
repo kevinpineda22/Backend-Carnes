@@ -27,6 +27,9 @@ class Q {
   in(c, vs) { this.f.push((r) => vs.map(String).includes(String(r[c]))); return this; }
   is(c, v) { this.f.push((r) => (r[c] ?? null) === v); return this; }
   gte(c, v) { this.f.push((r) => r[c] >= v); return this; }
+  neq(c, v) { this.f.push((r) => String(r[c]) !== String(v)); return this; }
+  lt(c, v) { this.f.push((r) => r[c] < v); return this; }
+  not(c, op, v) { this.f.push((r) => !(op === "is" && (r[c] ?? null) === v)); return this; }
   order() { return this; }
   limit() { return this; }
   update(v) { this.upd = v; return this; }
@@ -492,6 +495,72 @@ test("actualizarNovillos: sede_no_editable de la RPC sale como 409", async () =>
 });
 
 // ─── crear ─────────────────────────────────────────────────────────────────
+
+test("crear: barre las recepciones previas y devuelve el resultado en `barrido`", async () => {
+  respuestasRpc = [{ resultado: "ok", preliquidacion_id: 1 }];
+  const llamadas = [];
+  const r = await Modelo.crear("res", { animales: 10 }, {
+    barrer: async (id) => {
+      llamadas.push(id);
+      return { revisadas: 2, vinculadas: [{ recepcion_id: 101 }], rechazadas: [] };
+    },
+  });
+  assert.deepEqual(llamadas, [1]);
+  assert.equal(r.id, 1);
+  assert.equal(r.barrido.vinculadas.length, 1);
+});
+
+test("leerPendientesAlCrear: solo las cerradas después del corte de la anterior, sin vínculo y recientes", async () => {
+  const ahora = new Date("2026-11-28T19:10:00.000Z"); // 14:10 Bogotá
+  tablas.carnes_preliquidaciones = [
+    // Anterior de la especie: corte automático el 27/11 21:30 Bogotá = 28/11 02:30Z.
+    cabecera({ id: 20, fecha_primer_ingreso: "2026-11-27", estado: "cerrada" }),
+    // Anulada posterior: no cuenta como "anterior".
+    cabecera({ id: 22, fecha_primer_ingreso: "2026-11-28", estado: "anulada" }),
+    cabecera({ id: 23, fecha_primer_ingreso: null, ventana_fin: null }),
+  ];
+  tablas.carnes_recepciones = [
+    recepcion({ id: 228, fecha_ingreso: "2026-11-28", recibido_at: "2026-11-28T13:00:00.000Z" }),
+    recepcion({ id: 229, fecha_ingreso: "2026-11-28", recibido_at: "2026-11-28T14:00:00.000Z" }),
+    // Cerrada antes del corte de la #20: ya tuvo su preliquidación (o la desvincularon a propósito).
+    recepcion({ id: 210, fecha_ingreso: "2026-11-27", recibido_at: "2026-11-27T20:00:00.000Z" }),
+    // Ya vinculada, de otra especie, en borrador o del flujo de liquidaciones: no.
+    recepcion({ id: 230, fecha_ingreso: "2026-11-28", recibido_at: "2026-11-28T15:00:00.000Z", preliquidacion_id: 20 }),
+    recepcion({ id: 231, especie: "cerdo", fecha_ingreso: "2026-11-28", recibido_at: "2026-11-28T15:00:00.000Z" }),
+    recepcion({ id: 232, estado: "Borrador", fecha_ingreso: "2026-11-28", recibido_at: "2026-11-28T15:00:00.000Z" }),
+    recepcion({ id: 233, liquidacion_id: 9, fecha_ingreso: "2026-11-28", recibido_at: "2026-11-28T15:00:00.000Z" }),
+  ];
+  const ids = (await Modelo.leerPendientesAlCrear(cabecera({ id: 23, fecha_primer_ingreso: null }), { ahora })).map((r) => r.id);
+  assert.deepEqual(ids.sort(), [228, 229]);
+});
+
+test("leerPendientesAlCrear: sin preliquidación anterior, solo las de hoy (Bogotá)", async () => {
+  const ahora = new Date("2026-11-28T19:10:00.000Z");
+  tablas.carnes_preliquidaciones = [cabecera({ id: 1, fecha_primer_ingreso: null, ventana_fin: null })];
+  tablas.carnes_recepciones = [
+    recepcion({ id: 300, fecha_ingreso: "2026-11-28", recibido_at: "2026-11-28T13:00:00.000Z" }),
+    // Ayer: su corte (27/11 21:30) ya pasó; el vínculo la rechazaría, así que ni se lee.
+    recepcion({ id: 302, fecha_ingreso: "2026-11-27", recibido_at: "2026-11-27T18:00:00.000Z" }),
+    recepcion({ id: 301, fecha_ingreso: "2026-11-10", recibido_at: "2026-11-10T13:00:00.000Z" }),
+  ];
+  const ids = (await Modelo.leerPendientesAlCrear(cabecera({ id: 1, fecha_primer_ingreso: null }), { ahora })).map((r) => r.id);
+  assert.deepEqual(ids, [300]);
+});
+
+test("leerPendientesAlCrear: con corte manual en la anterior, el límite es ese corte", async () => {
+  const ahora = new Date("2026-11-28T19:10:00.000Z");
+  tablas.carnes_preliquidaciones = [
+    // La anterior se extendió hasta el 28/11 10:00 Bogotá (15:00Z): lo cerrado antes ya era suyo.
+    cabecera({ id: 20, fecha_primer_ingreso: "2026-11-27", corte_manual: "2026-11-28T15:00:00.000Z" }),
+    cabecera({ id: 21, fecha_primer_ingreso: null, ventana_fin: null }),
+  ];
+  tablas.carnes_recepciones = [
+    recepcion({ id: 400, fecha_ingreso: "2026-11-28", recibido_at: "2026-11-28T14:00:00.000Z" }),
+    recepcion({ id: 401, fecha_ingreso: "2026-11-28", recibido_at: "2026-11-28T16:00:00.000Z" }),
+  ];
+  const ids = (await Modelo.leerPendientesAlCrear(cabecera({ id: 21, fecha_primer_ingreso: null }), { ahora })).map((r) => r.id);
+  assert.deepEqual(ids, [401]);
+});
 
 test("crear: pasa los datos a la RPC y devuelve la preliquidación", async () => {
   respuestasRpc = [{ resultado: "ok", preliquidacion_id: 1 }];
