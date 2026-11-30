@@ -9,11 +9,17 @@
 --      (POST /:id/recepciones) no cambia.
 --   2. Se puede crear una preliquidación nueva de la especie en cuanto pasó el corte de la anterior.
 --      Antes regía "ventana_fin >= now()" (la ventana llega hasta el fin del día siguiente).
---   3. El admin puede mover el corte también de una preliquidación YA liquidada (abierta) para dejar
+--   3. El barrido que sigue a una extensión del corte vincula las recepciones que el cierre dejó fuera. Su
+--      límite inferior (carnes_preliquidaciones.barrido_desde) se fija la PRIMERA vez que el corte se extiende
+--      pasado el corte vigente (= ese corte) y nunca se mueve después (solo más atrás, con LEAST): guardar de
+--      nuevo el cierre reanuda el barrido (presupuesto agotado, tope de 200, rechazos transitorios) sin recoger
+--      las recepciones cerradas antes del primer cierre, que un admin pudo desvincular a propósito.
+--   4. El admin puede mover el corte también de una preliquidación YA liquidada (abierta) para dejar
 --      entrar a las recepciones que llegaron tarde; no se permite si otra preliquidación abierta de la
 --      especie, creada después, sigue vigente (resultado corte_solapa).
 --
 -- Qué hace (CREATE OR REPLACE; cada función parte de su última versión, solo cambia lo indicado):
+--   * carnes_preliquidaciones.barrido_desde TIMESTAMPTZ NULL  NUEVA columna (ver regla 3).
 --   * carnes_preliq_corte_efectivo(fecha, corte_manual)  NUEVA: misma regla que corteEfectivo de JS.
 --   * carnes_preliq_crear         (base 039): reemplaza la guarda abierta_en_curso por una basada en el
 --                                  corte (sin primer ingreso, o aún antes del corte efectivo).
@@ -22,7 +28,7 @@
 --                                  primer ingreso del plan), revisado bajo el lock de la cabecera.
 --   * carnes_preliq_fijar_corte   (base 042): acepta liquidadas abiertas (ya no devuelve ya_liquidada),
 --                                  toma el lock por especie de crear, devuelve corte_solapa y no toca
---                                  servicio_precorte de una ya liquidada.
+--                                  servicio_precorte de una ya liquidada; fija barrido_desde (regla 3).
 --
 -- Contratos: mismos parámetros que antes; resultados nuevos corte_cerrado y corte_solapa.
 -- SECURITY INVOKER. Idempotente. Todo o nada.
@@ -50,6 +56,9 @@ BEGIN
   END IF;
 END $$;
 
+
+-- Límite inferior del barrido del corte (regla 3). NULL = la preliquidación nunca extendió un corte ya pasado.
+ALTER TABLE carnes_preliquidaciones ADD COLUMN IF NOT EXISTS barrido_desde TIMESTAMPTZ;
 
 -- carnes_preliq_corte_efectivo: misma regla que corteEfectivo de src/shared/preliquidacionTiempo.js
 CREATE OR REPLACE FUNCTION carnes_preliq_corte_efectivo(p_fecha_primer_ingreso DATE, p_corte_manual TIMESTAMPTZ)
@@ -292,6 +301,7 @@ DECLARE
   v_nuevo    TIMESTAMPTZ;
   v_especie  TEXT;
   v_otra     BIGINT;
+  v_desde    TIMESTAMPTZ;
 BEGIN
   IF p_corte_automatico IS NULL OR p_ventana_fin IS NULL THEN
     RETURN jsonb_build_object('resultado', 'datos_invalidos');
@@ -358,6 +368,12 @@ BEGIN
          corte_manual_por = CASE WHEN p_corte IS NULL THEN NULL ELSE NULLIF(p_por, '') END,
          corte_manual_at = CASE WHEN p_corte IS NULL THEN NULL ELSE now() END,
          ventana_fin = p_ventana_fin,
+         -- Regla 3: al extender un corte YA pasado, el barrido arranca en ese corte; después solo puede
+         -- retroceder (LEAST ignora el NULL de la primera vez), nunca avanzar.
+         barrido_desde = CASE
+           WHEN v_anterior <= now() AND v_nuevo > v_anterior THEN LEAST(barrido_desde, v_anterior)
+           ELSE barrido_desde
+         END,
          servicio_precorte = CASE
            WHEN liquidada_at IS NULL AND servicio IS NOT NULL AND servicio_at > v_anterior AND servicio_at <= v_nuevo THEN servicio
            ELSE servicio_precorte
@@ -368,7 +384,8 @@ BEGIN
          END,
          version = version + 1,
          orden_version = orden_version + 1
-   WHERE id = p_id;
+   WHERE id = p_id
+  RETURNING barrido_desde INTO v_desde;
 
   DELETE FROM carnes_preliquidacion_alertas
    WHERE preliquidacion_id = p_id
@@ -379,7 +396,8 @@ BEGIN
     'resultado', 'ok',
     'liquidada', v_header.liquidada_at IS NOT NULL,
     'corte_manual', p_corte,
-    'ventana_fin', p_ventana_fin
+    'ventana_fin', p_ventana_fin,
+    'barrido_desde', v_desde
   );
 END;
 $fn$ LANGUAGE plpgsql;

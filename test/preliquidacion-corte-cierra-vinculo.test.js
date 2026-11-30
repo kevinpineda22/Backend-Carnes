@@ -485,6 +485,58 @@ test("leerPendientesDeVincular: solo recepciones cerradas desde el corte anterio
   assert.deepEqual(rpcs.map((x) => x.args.p_recepcion_id), [902]);
 });
 
+test("barrerPendientes: barrido_desde persistido manda sobre corteAnterior (un segundo guardado reanuda lo que quedó)", async () => {
+  // Primer cierre: 24-nov 02:30Z. El corte se extendió y volvió a extender; corteAnterior ya es el extendido.
+  preliquidacionExtendida({ barrido_desde: "2026-11-24T02:30:00.000Z" });
+  tablas.carnes_recepciones = [
+    recepcion({ id: 921, recibido_at: ANTES }), // anterior al primer cierre: desvinculada por un admin, no se revincula
+    recepcion({ id: 922, recibido_at: DESPUES }), // quedó fuera por presupuesto agotado en el primer barrido
+    recepcion({ id: 923, recibido_at: "2026-11-24T10:00:00.000Z" }), // cerrada entre el cierre y el corte extendido
+  ];
+  const corteExtendido = new Date(EXTENDIDO);
+  const r = await Modelo.barrerPendientes(1, { ahora: AHORA, corteAnterior: corteExtendido, log: silencioso });
+  assert.deepEqual(rpcs.map((x) => x.args.p_recepcion_id).sort(), [922, 923]);
+  assert.deepEqual(r.vinculadas.map((v) => v.recepcion_id).sort(), [922, 923]);
+});
+
+test("fijarCorte: tras presupuesto_agotado, guardar de nuevo vincula lo que quedó y no relinka una desvinculada antes del primer cierre", async () => {
+  tablas.carnes_preliquidaciones = [liquidada()];
+  tablas.carnes_recepciones = [
+    recepcion({ id: 931, recibido_at: ANTES }), // desvinculada por un admin antes del primer cierre
+    recepcion({ id: 932, recibido_at: DESPUES }),
+    recepcion({ id: 933, recibido_at: DESPUES }),
+  ];
+  // La base fija barrido_desde = corte previo (24-nov 02:30Z) en el primer guardado.
+  alRpc = (nombre) => {
+    if (nombre === "carnes_preliq_fijar_corte") {
+      tablas.carnes_preliquidaciones[0] = { ...tablas.carnes_preliquidaciones[0], corte_manual: EXTENDIDO, barrido_desde: tablas.carnes_preliquidaciones[0].barrido_desde ?? "2026-11-24T02:30:00.000Z" };
+    }
+  };
+  // Primer guardado: el presupuesto se agota tras la primera recepción.
+  let t = 0;
+  const reloj = () => (t++ < 2 ? 0 : 99_999);
+  const primero = await Modelo.fijarCorte(1, "2026-11-24T18:00:00-05:00", {
+    ahora: AHORA,
+    barrer: (id, o) => Modelo.barrerPendientes(id, { ...o, reloj, log: silencioso }),
+  });
+  assert.equal(primero.barrido.presupuesto_agotado, true);
+  const vinculadas1 = rpcs.filter((x) => x.nombre === "carnes_preliq_vincular").map((x) => x.args.p_recepcion_id);
+  assert.equal(vinculadas1.length, 1);
+  // Simula el efecto del vínculo: la vinculada sale de los pendientes.
+  for (const r of tablas.carnes_recepciones) if (vinculadas1.includes(r.id)) r.preliquidacion_id = 1;
+  rpcs = [];
+  // Segundo guardado del mismo cierre: el corte anterior ya es el extendido, pero barrido_desde manda.
+  const segundo = await Modelo.fijarCorte(1, "2026-11-24T18:00:00-05:00", {
+    ahora: AHORA,
+    barrer: (id, o) => Modelo.barrerPendientes(id, { ...o, log: silencioso }),
+  });
+  const vinculadas2 = rpcs.filter((x) => x.nombre === "carnes_preliq_vincular").map((x) => x.args.p_recepcion_id);
+  assert.equal(segundo.barrido.presupuesto_agotado, false);
+  assert.equal(vinculadas2.length, 1);
+  assert.deepEqual([...vinculadas1, ...vinculadas2].sort(), [932, 933]);
+  assert.ok(![...vinculadas1, ...vinculadas2].includes(931));
+});
+
 test("leerPendientesDeVincular: la ventana se filtra en la consulta (antes del límite)", async () => {
   preliquidacionExtendida();
   tablas.carnes_recepciones = [

@@ -700,8 +700,8 @@ const diaBogota = (instante) => new Date(new Date(instante).getTime() - 5 * MS_H
 
 /**
  * Recepciones finalizadas de la especie que el cierre anterior dejó fuera: Aprobadas, sin `preliquidacion_id`
- * ni `liquidacion_id` (flujo anterior), cerradas (`recibido_at`) desde el corte efectivo ANTERIOR de la
- * preliquidación (`desde`; una anterior a él no la dejó fuera el cierre: la desvinculó un admin o nunca le
+ * ni `liquidacion_id` (flujo anterior), cerradas (`recibido_at`) desde `desde` (el corte que ya había pasado cuando
+ * se extendió por primera vez: `barrido_desde`, o el corte efectivo anterior; una anterior a él no la dejó fuera el cierre: la desvinculó un admin o nunca le
  * correspondió), con ingreso desde el primer ingreso hasta el fin de su ventana (nunca antes: el barrido no
  * mueve la fecha de inicio). Los filtros van en la consulta, antes del límite. Más antiguas primero.
  */
@@ -728,7 +728,10 @@ export async function leerPendientesDeVincular(cabecera, { limite = MAX_BARRIDO,
  * medido en `ahora`). Cada recepción pasa por `vincularRecepcion` (RPC bajo lock), así que dos barridos o un
  * finalizar concurrente no duplican: la que ya se vinculó responde `ya_vinculada` y se informa como rechazada.
  *
- * - `corteAnterior`: corte efectivo previo al cambio; solo se revisan las recepciones cerradas desde él.
+ * - Solo se revisan las recepciones cerradas desde `barrido_desde` (columna de la preliquidación: el corte que ya
+ *   había pasado cuando se extendió por primera vez; no avanza, así que repetir el guardado reanuda lo que quedó:
+ *   presupuesto agotado, tope de recepciones o rechazos transitorios). Sin ella, desde `corteAnterior` (corte
+ *   efectivo previo al cambio). Las cerradas antes del primer cierre (p. ej. desvinculadas por un admin) no se tocan.
  * - Con el módulo apagado (`motivoApagado`) no se barre: se devuelve `omitido` con el motivo.
  * - Pasado `PRESUPUESTO_BARRIDO_MS` no se inician más vínculos: `presupuesto_agotado` y `pendientes_sin_revisar`.
  *
@@ -759,7 +762,10 @@ export async function barrerPendientes(
   try {
     const cabecera = await leerCabecera(id);
     if (cabecera.estado !== "abierta" || corteCerroElVinculo(cabecera, ahora)) return resultado;
-    const pendientes = await leerPendientes(cabecera, { desde: corteAnterior });
+    // Cota inferior: la persistida (`barrido_desde`, fijada por la base la primera vez que se extiende un corte ya
+    // pasado y que nunca avanza) manda, para que guardar el cierre de nuevo reanude el barrido; sin ella, el
+    // corte efectivo previo al cambio.
+    const pendientes = await leerPendientes(cabecera, { desde: cabecera.barrido_desde ?? corteAnterior });
     resultado.revisadas = pendientes.length;
     for (const [i, recepcion] of pendientes.entries()) {
       if (reloj() - inicio >= presupuestoMs) {
@@ -792,7 +798,8 @@ export async function barrerPendientes(
  * `validarCorteManual` (pura) y persiste con `carnes_preliq_fijar_corte`, que revalida bajo el lock de la
  * cabecera: la corrida programada, un `crear` y este cambio no pueden pisarse.
  *
- * Con el corte ya guardado y en el futuro barre las recepciones pendientes (`barrerPendientes`). Devuelve la
+ * Con el corte ya guardado y en el futuro barre las recepciones pendientes (`barrerPendientes`); volver a guardar
+ * el mismo cierre repite el barrido sobre lo que quedó sin vincular. Devuelve la
  * preliquidación como `obtener` (con `corte`, `corte_automatico` y `corte_manual`) más `barrido`.
  */
 export async function fijarCorte(id, corte, { por = null, ahora = new Date(), barrer = barrerPendientes } = {}) {

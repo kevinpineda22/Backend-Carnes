@@ -131,6 +131,15 @@ test("fijar_corte 048: el servicio ya liquidado no se reclasifica a precorte al 
   assert.equal(n.split("WHEN liquidada_at IS NULL AND servicio IS NOT NULL AND servicio_at > v_anterior").length - 1, 2);
 });
 
+test("fijar_corte 048: barrido_desde se fija al extender un corte ya pasado y solo retrocede (LEAST); el rollback la elimina", () => {
+  assert.match(sql, /ALTER TABLE carnes_preliquidaciones ADD COLUMN IF NOT EXISTS barrido_desde TIMESTAMPTZ;/);
+  const n = normalizar(cuerpo("carnes_preliq_fijar_corte"));
+  assert.ok(n.includes("barrido_desde = CASE WHEN v_anterior <= now() AND v_nuevo > v_anterior THEN LEAST(barrido_desde, v_anterior) ELSE barrido_desde END"));
+  assert.ok(n.includes("RETURNING barrido_desde INTO v_desde"));
+  assert.match(rollback, /ALTER TABLE carnes_preliquidaciones DROP COLUMN IF EXISTS barrido_desde;/);
+  assert.ok(rollback.indexOf("ALTER TABLE carnes_preliquidaciones DROP COLUMN") > rollback.indexOf("CREATE OR REPLACE FUNCTION carnes_preliq_fijar_corte"));
+});
+
 test("048_rollback: restaura crear (039), vincular (043) y fijar_corte (042) y borra el auxiliar", () => {
   assert.ok(existsSync(RUTA_ROLLBACK));
   assert.match(rollback, /BEGIN;\s*SET LOCAL lock_timeout = '5s';/);

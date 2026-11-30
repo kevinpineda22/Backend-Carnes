@@ -6,7 +6,7 @@
 --   * carnes_preliq_crear         a su versión de sql/039 (rige ventana_fin >= now());
 --   * carnes_preliq_vincular      a su versión de sql/043 (sin el cierre por corte);
 --   * carnes_preliq_fijar_corte   a su versión de sql/042 (solo antes de liquidar, sin chequeo de solape);
---   y elimina el auxiliar carnes_preliq_corte_efectivo.
+--   y elimina el auxiliar carnes_preliq_corte_efectivo y la columna carnes_preliquidaciones.barrido_desde.
 --
 -- Antes de correrlo: desplegar un backend sin auto_instante ni extensión de corte en liquidadas.
 -- Los cortes ya extendidos en preliquidaciones liquidadas y los vínculos hechos se quedan como están.
@@ -294,6 +294,9 @@ END;
 $fn$ LANGUAGE plpgsql;
 
 DROP FUNCTION IF EXISTS carnes_preliq_corte_efectivo(DATE, TIMESTAMPTZ);
+
+-- Después de restaurar fijar_corte (base 042), que no la usa.
+ALTER TABLE carnes_preliquidaciones DROP COLUMN IF EXISTS barrido_desde;
 
 COMMIT;
 

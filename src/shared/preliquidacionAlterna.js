@@ -83,27 +83,34 @@ export function compararAlterna({ sedesCalculadas, servicioReal, servicioAplicad
   };
 }
 
+/** Instante desde el que un servicio cargado es tardío: el corte efectivo, o la liquidación si ocurrió antes. */
+function umbralTardio({ fechaPrimerIngreso, corteManual, liquidadaAt }) {
+  return Math.min(corteEfectivo({ fechaPrimerIngreso, corteManual }).getTime(), new Date(liquidadaAt).getTime());
+}
+
 /**
  * ¿Hay una alterna tardía por registrar? (R6)
  *
- * Sí cuando la preliquidación ya se liquidó, hay un servicio cargado DESPUÉS del corte de la
- * fecha de primer ingreso (o del corte manual, si lo hay; por dato, nunca por la hora de la corrida) y ese servicio es
- * distinto del aplicado. Un servicio cargado antes del corte fue el real de la liquidación, y el
+ * Sí cuando la preliquidación ya se liquidó, hay un servicio cargado DESPUÉS del corte en vigor al liquidar
+ * (el de la fecha de primer ingreso o el corte manual, si lo hay; por dato, nunca por la hora de la corrida) y ese
+ * servicio es distinto del aplicado. Un corte extendido DESPUÉS de liquidar no cuenta: un servicio cargado tras
+ * liquidar es tardío aunque caiga antes del corte extendido (la RPC lo marca `tardio` por `liquidada_at`), de ahí
+ * el tope `liquidadaAt` (ver `umbralTardio`). Un servicio cargado antes del corte fue el real de la liquidación, y el
  * que desbloqueó `servicio_cero` quedó como precorte (aplicado = servicio): ninguno genera alterna.
  */
 export function requiereAlternaTardia({ servicio, servicioAt, servicioAplicado, fechaPrimerIngreso, liquidadaAt, corteManual = null }) {
   if (!liquidadaAt || servicio == null || servicioAt == null || servicioAplicado == null || !fechaPrimerIngreso) return false;
-  if (new Date(servicioAt).getTime() <= corteEfectivo({ fechaPrimerIngreso, corteManual }).getTime()) return false;
+  if (new Date(servicioAt).getTime() <= umbralTardio({ fechaPrimerIngreso, corteManual, liquidadaAt })) return false;
   return aCentavos(servicio) !== aCentavos(servicioAplicado);
 }
 
 /**
- * Servicio tardío (cargado después del corte, con la preliquidación liquidada) que quedó IGUAL al
+ * Servicio tardío (cargado después del corte en vigor al liquidar, con la preliquidación liquidada) que quedó IGUAL al
  * aplicado: no hay alterna por diferencia, pero pudo quedar un saldo vigente de un servicio tardío
  * anterior por corregir. La corrida lo revisa (idempotente) para no dejar un monto viejo vigente.
  */
 export function requiereCorreccionSaldoTardio({ servicio, servicioAt, servicioAplicado, fechaPrimerIngreso, liquidadaAt, corteManual = null }) {
   if (!liquidadaAt || servicio == null || servicioAt == null || servicioAplicado == null || !fechaPrimerIngreso) return false;
-  if (new Date(servicioAt).getTime() <= corteEfectivo({ fechaPrimerIngreso, corteManual }).getTime()) return false;
+  if (new Date(servicioAt).getTime() <= umbralTardio({ fechaPrimerIngreso, corteManual, liquidadaAt })) return false;
   return aCentavos(servicio) === aCentavos(servicioAplicado);
 }

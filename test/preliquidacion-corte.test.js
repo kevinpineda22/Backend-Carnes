@@ -104,6 +104,21 @@ test("alterna tardía: un servicio entre el corte automático y el manual no es 
   assert.equal(requiereCorreccionSaldoTardio({ ...igual, corteManual: "2026-11-21T19:00:00.000Z" }), false);
 });
 
+test("alterna tardía: un corte extendido después de liquidar no esconde un servicio cargado tras liquidar", () => {
+  const datos = {
+    servicio: "600000",
+    servicioAt: "2026-11-24T15:00:00.000Z",
+    servicioAplicado: "500000",
+    fechaPrimerIngreso: "2026-11-20",
+    liquidadaAt: "2026-11-21T19:05:00.000Z",
+    corteManual: "2026-11-25T23:00:00.000Z", // extendido tras liquidar
+  };
+  assert.equal(requiereAlternaTardia(datos), true);
+  assert.equal(requiereCorreccionSaldoTardio({ ...datos, servicio: "500000" }), true);
+  // Cargado antes de liquidar y antes del corte en vigor: sigue sin ser tardío.
+  assert.equal(requiereAlternaTardia({ ...datos, servicioAt: "2026-11-21T19:00:00.000Z", corteManual: "2026-11-21T19:04:00.000Z" }), false);
+});
+
 // ─── ventana con corte manual ──────────────────────────────────────────────
 
 test("planearVentana: un corte manual posterior alarga la ventana hasta el fin de su día", () => {
