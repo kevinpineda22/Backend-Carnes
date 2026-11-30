@@ -9,6 +9,9 @@
  *     crea otro CEI; devuelve el estado de la primera.
  *   · Un fallo incierto (timeout, corte, 502/503/504) queda `sin_confirmar` y NO se
  *     reintenta solo ni con la misma clave: SIESA pudo haberlo creado.
+ *   · Una sede no puede tener dos bonificaciones del ítem pendientes en SIESA: un índice
+ *     parcial (sql/047) sobre `enviando`/`sin_confirmar` lo impide y el modelo lo traduce a
+ *     409 BONIFICACION_PENDIENTE hasta que el admin resuelva la anterior.
  *   · Solo `error` (rechazo claro) y `apagado` (nunca salió) admiten volver a mandar
  *     con la misma clave.
  */
@@ -101,6 +104,7 @@ const DEPS_REALES = {
   leerSede: BonificacionModel.leerSede,
   insertar: BonificacionModel.insertar,
   reclamar: BonificacionModel.reclamar,
+  leerPorClave: BonificacionModel.buscarPorClave,
   finalizar: BonificacionModel.finalizar,
   enviar: enviarASiesa,
   siesaActivo,
@@ -183,8 +187,12 @@ export async function registrarBonificacion(entrada, overrides = {}) {
     if (!ESTADOS_REINTENTABLES.includes(fila.estado)) return respuesta(fila, sede, { repetido: true });
     if (!activo) return respuesta(fila, sede, { repetido: true, mensaje: fila.error });
     const reclamada = await d.reclamar(fila.id, ESTADOS_REINTENTABLES);
-    // Otra petición con la misma clave ganó: que ella resuelva.
-    if (!reclamada) return respuesta(fila, sede, { repetido: true });
+    // Otra petición con la misma clave ganó: que ella resuelva. Se relee la fila para no
+    // devolver el estado viejo (error/apagado) de algo que ya está en curso.
+    if (!reclamada) {
+      const actual = (await d.leerPorClave(idempotency_key)) ?? { ...fila, estado: E.ENVIANDO };
+      return respuesta(actual, sede, { repetido: true });
+    }
     fila = reclamada;
   }
 

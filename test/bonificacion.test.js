@@ -10,6 +10,7 @@ process.env.DOTENV_CONFIG_PATH = "no-existe.env";
 const { construirPayloadBonificacion, bloqueosBonificacion, formatDecimal, padItem } = await import(
   "../src/shared/bonificacion.js"
 );
+const { errorBonificacionPendiente } = await import("../src/models/Bonificacion.model.js");
 const { registrarBonificacion } = await import("../src/services/bonificacion.service.js");
 const { validators } = await import("../src/middleware/validators.js");
 const { documentoTransformaciones } = await import("../src/config/siesa.js");
@@ -46,6 +47,7 @@ function deps() {
       f.error = null;
       return f;
     },
+    leerPorClave: async (clave) => filas.find((x) => x.idempotency_key === clave) ?? null,
     finalizar: async (id, cambios) => Object.assign(filas.find((x) => x.id === id), cambios),
     enviar: async (payload, opciones) => {
       envios.push({ payload, opciones });
@@ -334,4 +336,31 @@ test("validador de resolución: solo ok o no_llego", async () => {
 test("validador verificar-qr: exige un QR completo", async () => {
   assert.equal((await validar(validators.verificarQrBonificacion, { qr_token: "corto" })).err?.statusCode, 400);
   assert.equal((await validar(validators.verificarQrBonificacion, { qr_token: "token-de-la-sede-1234" })).err, undefined);
+});
+
+test("pendiente: una clave nueva con otra bonificación pendiente en la sede se rechaza con 409 BONIFICACION_PENDIENTE", async () => {
+  const d = deps();
+  d.insertar = async () => {
+    throw errorBonificacionPendiente();
+  };
+  await assert.rejects(
+    registrarBonificacion({ ...ENTRADA, idempotency_key: "otra-clave" }, d),
+    (e) => e.statusCode === 409 && e.codigo === "BONIFICACION_PENDIENTE" && /pendiente de confirmar en SIESA/.test(e.message),
+  );
+  assert.equal(envios.length, 0);
+});
+
+test("la petición que pierde la carrera por la misma clave devuelve enviando, no el estado viejo", async () => {
+  siesa = { ok: false, incierto: false, status: 400, respuesta: {}, error: "SIESA respondió 400" };
+  await registrarBonificacion(ENTRADA, deps());
+  assert.equal(filas[0].estado, "error");
+  const d = deps();
+  d.reclamar = async () => {
+    filas[0].estado = "enviando"; // la otra petición ganó
+    return null;
+  };
+  const r = await registrarBonificacion(ENTRADA, d);
+  assert.equal(r.estado, "enviando");
+  assert.equal(r.repetido, true);
+  assert.equal(envios.length, 1);
 });

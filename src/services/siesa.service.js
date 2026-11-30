@@ -37,7 +37,8 @@ import { conexionSiesa, DOCUMENTO_CARNES } from "../config/siesa.js";
  *     vercel.json NO lleva bloque `functions` a propósito, agregarlo rompió el
  *     enrutado): si Vercel mata la función antes, el envío queda colgado en
  *     'enviando'.
- *   · `ENVIANDO_ABANDONADO_MS` (6 min, backend y front): si un envío vivo se
+ *   · `ENVIANDO_ABANDONADO_MS` (6 min en los envíos de recepción/liquidación, backend y
+ *     front; 15 min en bonificaciones, config/bonificacion.js): si un envío vivo se
  *     viera "abandonado", alguien lo resolvería y reenviaría mientras corre.
  *
  * La inicial se queda en 45 s a propósito: sale cuando el recibidor cierra, y

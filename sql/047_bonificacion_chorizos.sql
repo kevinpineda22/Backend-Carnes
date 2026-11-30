@@ -23,6 +23,8 @@
 -- `idempotency_key` (uuid generado por el cliente) es UNIQUE: un doble toque o un
 -- reintento de red nunca crea dos CEI.
 --
+-- Una sede con una bonificación pendiente rechaza otra nueva (409 BONIFICACION_PENDIENTE).
+--
 -- Requiere sql/001 (carnes_set_updated_at) y sql/007 (carnes_sedes). Idempotente.
 -- Rollback: sql/047_rollback.sql.
 -- =============================================================================
@@ -65,6 +67,15 @@ CREATE INDEX IF NOT EXISTS idx_carnes_bonificaciones_created
   ON carnes_bonificaciones (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_carnes_bonificaciones_sede
   ON carnes_bonificaciones (sede_id, created_at DESC);
+
+-- Una sola bonificación pendiente por sede e ítem: mientras haya una `enviando` o
+-- `sin_confirmar` (puede existir en SIESA sin saberse) no se registra otra, porque una
+-- clave nueva duplicaría el CEI. Resuelve la carrera entre peticiones. Una `enviando`
+-- abandonada sigue ocupando el índice hasta que el admin la resuelva. `error`, `apagado`,
+-- `ok` y `no_llego` no bloquean.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_carnes_bonificaciones_pendiente
+  ON carnes_bonificaciones (sede_id, item)
+  WHERE estado IN ('enviando', 'sin_confirmar');
 
 -- El backend entra con la service key; sin políticas, nadie más lee ni escribe.
 ALTER TABLE carnes_bonificaciones ENABLE ROW LEVEL SECURITY;

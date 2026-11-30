@@ -25,7 +25,16 @@ export async function leerSede(id) {
   return data;
 }
 
-async function buscarPorClave(clave) {
+/** Error 409 cuando la sede ya tiene una bonificación del ítem pendiente de confirmar en SIESA. */
+export function errorBonificacionPendiente() {
+  return createError(
+    409,
+    "Hay una bonificación de esta sede pendiente de confirmar en SIESA. Pida al administrador que la resuelva antes de registrar otra.",
+    "BONIFICACION_PENDIENTE",
+  );
+}
+
+export async function buscarPorClave(clave) {
   const { data, error } = await supabase
     .from(TABLE)
     .select(COLUMNAS)
@@ -45,7 +54,8 @@ export async function insertar(fila) {
   const { data, error } = await supabase.from(TABLE).insert(fila).select(COLUMNAS).single();
   if (esViolacionUnica(error)) {
     const existente = await buscarPorClave(fila.idempotency_key);
-    if (!existente) throw createError(409, "No se pudo registrar la bonificación. Intentá de nuevo.");
+    // Sin fila con esa clave: chocó el índice parcial (sede + ítem con una pendiente en SIESA).
+    if (!existente) throw errorBonificacionPendiente();
     return { fila: existente, creada: false };
   }
   if (error) fallo(error, "Error al registrar la bonificación");
@@ -64,6 +74,8 @@ export async function reclamar(id, desde) {
     .in("estado", desde)
     .select(COLUMNAS)
     .maybeSingle();
+  // Volver a `enviando` choca con el índice parcial si la sede ya tiene otra pendiente.
+  if (esViolacionUnica(error)) throw errorBonificacionPendiente();
   if (error) fallo(error, "Error al reservar el envío");
   return data;
 }
