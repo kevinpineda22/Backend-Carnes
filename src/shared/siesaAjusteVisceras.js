@@ -83,7 +83,15 @@ import {
   fechaSiesa,
   agruparPorFecha,
   sufijoDocumento,
+  notasDocumento,
+  detalleNotas,
 } from "./siesaEntrada.js";
+
+/**
+ * Inicio de las notas del CEI de vísceras. Desde el 30/11/2026 `f350_notas` es la variable `NOTAS` del
+ * conector 257135 (antes era fijo, "TALLER DE CARNES (VÍSCERAS)"): todo documento de ese conector la manda.
+ */
+export const NOTA_VISCERAS = "TALLER DE CARNES (VISCERAS)";
 
 /** El `tipo` de envío en `carnes_siesa_envios`. */
 export const TIPO_AJUSTE_VISCERAS = "ajuste_visceras";
@@ -232,7 +240,15 @@ export function armarAjusteVisceras({
 
   return {
     payload: {
-      Documentos: [{ CONSECUTIVO_DOCTO: consec, FECHA_DOCTO: fecha ?? "", BODEGA: bodega }],
+      Documentos: [
+        {
+          CONSECUTIVO_DOCTO: consec,
+          FECHA_DOCTO: fecha ?? "",
+          BODEGA: bodega,
+          // Con la recepción en una preliquidación: "... - PRELIQUIDACION #21 RES - RECEPCION #234 Sede - TC VISC R234".
+          NOTAS: notasDocumento(NOTA_VISCERAS, detalleNotas(recepcion, sede, recepcion?.preliquidacion_id ?? null), referencia),
+        },
+      ],
       Movimientos: movimientos,
     },
     resumen: {
@@ -678,7 +694,14 @@ export function armarAjusteViscerasLiquidacion({
 
   return {
     payload: {
-      Documentos: [{ CONSECUTIVO_DOCTO: consec, FECHA_DOCTO: fecha ?? "", BODEGA: "" }],
+      Documentos: [
+        {
+          CONSECUTIVO_DOCTO: consec,
+          FECHA_DOCTO: fecha ?? "",
+          BODEGA: "",
+          NOTAS: notasDocumento(NOTA_VISCERAS, `LIQUIDACION #${liquidacionId}`, referencia),
+        },
+      ],
       Movimientos: movimientos,
     },
     resumen: {

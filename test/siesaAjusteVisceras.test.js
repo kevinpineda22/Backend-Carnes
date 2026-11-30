@@ -91,7 +91,7 @@ test("la cabecera lleva consecutivo, fecha y bodega, y las claves del movimiento
   const { payload } = armar();
   // El consecutivo viaja aunque sea automático: SIESA rechazó el plano sin él
   // (29/09/2026, "f350_consec_docto no fue enviado"). TIPO_DOCTO sigue fijo en SIESA.
-  assert.deepEqual(Object.keys(payload.Documentos[0]), ["CONSECUTIVO_DOCTO", "FECHA_DOCTO", "BODEGA"]);
+  assert.deepEqual(Object.keys(payload.Documentos[0]), ["CONSECUTIVO_DOCTO", "FECHA_DOCTO", "BODEGA", "NOTAS"]);
   assert.equal(payload.Documentos[0].FECHA_DOCTO, "20260923");
   assert.equal(payload.Documentos[0].BODEGA, "00201");
   assert.deepEqual(Object.keys(payload.Movimientos[0]), [
@@ -489,11 +489,13 @@ test("consolidado: UNA cabecera con la BODEGA vacía, y el consecutivo de la liq
   const { payload, bloqueos } = armarLiq();
   assert.deepEqual(bloqueos, []);
   assert.equal(payload.Documentos.length, 1);
-  assert.deepEqual(payload.Documentos[0], {
+  const { NOTAS, ...cabecera } = payload.Documentos[0];
+  assert.deepEqual(cabecera, {
     CONSECUTIVO_DOCTO: "104",
     FECHA_DOCTO: "20260927",
     BODEGA: "",
   });
+  assert.match(NOTAS, /LIQUIDACION #10/);
 });
 
 test("consolidado: los movimientos de todas las sedes, numerados de corrido", () => {
@@ -624,13 +626,14 @@ test("consolidado: los renglones traen sede y recepción, para el desglose", () 
   assert.equal(renglones[0].sede, "Girardota Llano");
 });
 
-test("consolidado: el payload no lleva Descuentos, y la cabecera tiene solo tres claves", () => {
+test("consolidado: el payload no lleva Descuentos, y la cabecera tiene solo sus cuatro claves", () => {
   const { payload } = armarLiq();
   assert.deepEqual(Object.keys(payload), ["Documentos", "Movimientos"]);
   assert.deepEqual(Object.keys(payload.Documentos[0]), [
     "CONSECUTIVO_DOCTO",
     "FECHA_DOCTO",
     "BODEGA",
+    "NOTAS",
   ]);
 });
 
@@ -1023,4 +1026,32 @@ test("coberturaOficial: varias oficiales por fecha cubren cada una SUS recepcion
   assert.equal(mapa.get(13).payload.Movimientos[0].ITEM, "B");
   // La que no está ok no cubre.
   assert.equal(mapa.has(14), false);
+});
+
+test("NOTAS del CEI de una recepción en una preliquidación: número, especie, recepción y referencia", () => {
+  const { payload } = armarViscerasRecepcion({
+    recepcion: recepcion({ especie: "res", preliquidacion_id: 21 }),
+    items: ITEMS,
+    config: CONFIG,
+  });
+  assert.equal(
+    payload.Documentos[0].NOTAS,
+    `TALLER DE CARNES (VISCERAS) - PRELIQUIDACION #21 RES - RECEPCION #12 Carnes Barbosa - ${referenciaViscerasRecepcion(12)}`,
+  );
+});
+
+test("NOTAS del CEI sin preliquidación: siempre viaja (variable del conector), sin el número", () => {
+  const { payload } = armar();
+  const notas = payload.Documentos[0].NOTAS;
+  assert.match(notas, /^TALLER DE CARNES \(VISCERAS\) - RECEPCION #12 Carnes Barbosa/);
+  assert.doesNotMatch(notas, /PRELIQUIDACION/);
+});
+
+test("NOTAS del ajuste consolidado de una liquidación", () => {
+  const { payload } = armarAjusteViscerasLiquidacion({
+    liquidacionId: 7,
+    recepciones: [{ ...recepcion(), items: ITEMS }],
+    config: CONFIG,
+  });
+  assert.match(payload.Documentos[0].NOTAS, /^TALLER DE CARNES \(VISCERAS\) - LIQUIDACION #7 - /);
 });

@@ -49,6 +49,7 @@ import { supabase } from "../config/supabase.js";
 import { createError } from "../middleware/errorHandler.js";
 import { ESTADOS } from "../shared/estados.js";
 import { COLUMNAS_RECEPCION } from "../shared/recepcionColumnas.js";
+import { preliquidacionIdDeRecepcion } from "./PreliquidacionGuardas.model.js";
 import { fallarSiFaltaMigracion, esMigracionFaltante } from "../shared/migraciones.js";
 import { puedeEliminarEnvio } from "../shared/eliminacionAdmin.js";
 import {
@@ -239,7 +240,10 @@ async function cargarRecepcion(recepcionId) {
       "sql/008_pagos_y_tercero.sql",
     ]);
 
-  return { ...data, items: items || [] };
+  // Para las notas del CEI de vísceras. Lectura aparte y tolerante a una base sin la columna (ver
+  // PreliquidacionGuardas.model.js): nunca tumba la carga de la recepción.
+  const preliquidacion_id = await preliquidacionIdDeRecepcion(recepcionId).catch(() => null);
+  return { ...data, items: items || [], preliquidacion_id };
 }
 
 /**
