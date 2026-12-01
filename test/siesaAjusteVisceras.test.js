@@ -105,7 +105,10 @@ test("la cabecera lleva consecutivo, fecha y bodega, y las claves del movimiento
     "COSTO_PROMEDIO",
     "ITEM",
     "UNIDAD_NEGOCIO",
+    "NOTAS",
   ]);
+  // 30/11/2026: el conector rechaza el documento si NOTAS no viaja también en cada movimiento.
+  assert.ok(payload.Movimientos.every((m) => m.NOTAS === payload.Documentos[0].NOTAS));
 });
 
 test('"C.O." es el del documento y "C.O MOVIMIENTO" el de la sede, como en la CEA', () => {

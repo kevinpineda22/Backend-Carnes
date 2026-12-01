@@ -222,6 +222,11 @@ export function armarAjusteVisceras({
   // consecutivo automático, SIESA asigna el número real.
   const consec = String(consecutivo ?? Number(recepcion?.id) * 10 + 3);
 
+  // Con la recepción en una preliquidación: "... - PRELIQUIDACION #21 RES - RECEPCION #234 Sede - TC VISC R234".
+  const notas = notasDocumento(NOTA_VISCERAS, detalleNotas(recepcion, sede, recepcion?.preliquidacion_id ?? null), referencia);
+
+  // Desde el 30/11/2026 el conector 257135 también tiene NOTAS como variable en Movimientos: sin ella
+  // SIESA rechaza el documento ("El campo opcional 'NOTAS' no se está enviando en la sección 'Movimientos'").
   const movimientos = renglones.map((r, n) => ({
     NRO_DOCTO: consec,
     NRO_REGISTRO: String(n + 1),
@@ -233,6 +238,7 @@ export function armarAjusteVisceras({
     COSTO_PROMEDIO: decimal(r.costo_unitario, dv),
     ITEM: r.codigo_item,
     UNIDAD_NEGOCIO: String(config.unidadNegocio ?? ""),
+    NOTAS: notas,
   }));
 
   const totalValor = renglones.reduce((a, r) => a + r.valor, 0);
@@ -245,8 +251,7 @@ export function armarAjusteVisceras({
           CONSECUTIVO_DOCTO: consec,
           FECHA_DOCTO: fecha ?? "",
           BODEGA: bodega,
-          // Con la recepción en una preliquidación: "... - PRELIQUIDACION #21 RES - RECEPCION #234 Sede - TC VISC R234".
-          NOTAS: notasDocumento(NOTA_VISCERAS, detalleNotas(recepcion, sede, recepcion?.preliquidacion_id ?? null), referencia),
+          NOTAS: notas,
         },
       ],
       Movimientos: movimientos,
@@ -680,9 +685,10 @@ export function armarAjusteViscerasLiquidacion({
   // Sin ninguna fecha, cada sede ya lo dijo en su bloqueo.
   const fecha = fechaMasAntigua(fechas);
 
+  const notasConsolidado = notasDocumento(NOTA_VISCERAS, `LIQUIDACION #${liquidacionId}`, referencia);
   const movimientos = aportan
     .flatMap((s) => s.movimientos)
-    .map((m, n) => ({ ...m, NRO_DOCTO: consec, NRO_REGISTRO: String(n + 1) }));
+    .map((m, n) => ({ ...m, NRO_DOCTO: consec, NRO_REGISTRO: String(n + 1), NOTAS: notasConsolidado }));
 
   const renglones = aportan.flatMap((s) =>
     s.renglones.map((r) => ({ ...r, recepcion_id: s.recepcion_id, sede: s.sede })),
@@ -699,7 +705,7 @@ export function armarAjusteViscerasLiquidacion({
           CONSECUTIVO_DOCTO: consec,
           FECHA_DOCTO: fecha ?? "",
           BODEGA: "",
-          NOTAS: notasDocumento(NOTA_VISCERAS, `LIQUIDACION #${liquidacionId}`, referencia),
+          NOTAS: notasConsolidado,
         },
       ],
       Movimientos: movimientos,
