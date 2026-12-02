@@ -29,6 +29,14 @@ router.get("/:id/admin", requireAdminCarnes, RecepcionesController.obtenerAdmin)
 // una transición más porque no cambia de estado: deja de existir.
 router.delete("/:id", RecepcionesController.descartar);
 router.patch("/:id", validators.guardarBorrador, RecepcionesController.guardar);
+// Vísceras que llegaron antes que el taller (recepción de solo vísceras): el recibidor las asocia al taller.
+router.get("/:id/visceras-anticipadas", RecepcionesController.viscerasAnticipadas);
+router.post(
+  "/:id/visceras-anticipadas",
+  validators.asociarViscerasAnticipadas,
+  RecepcionesController.asociarViscerasAnticipadas,
+);
+router.delete("/:id/visceras-anticipadas/:soloId", RecepcionesController.quitarViscerasAnticipadas);
 
 // Renglones fuera de plantilla — el "Otro / Agregar".
 router.post("/:id/items", validators.agregarAdicional, RecepcionesController.agregarAdicional);

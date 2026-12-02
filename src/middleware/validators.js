@@ -1350,6 +1350,14 @@ export const validators = {
 
   // Anular una preliquidación ya enviada a SIESA (sql/046): confirmación explícita de que los oficiales ya se
   // anularon a mano en SIESA, más el motivo (trazabilidad).
+  asociarViscerasAnticipadas: validar(
+    z.object({
+      recepcion_id: z.coerce
+        .number({ invalid_type_error: "La recepción no es válida." })
+        .int()
+        .positive("La recepción no es válida."),
+    }),
+  ),
   anularViscerasRecepcion: validar(
     z
       .object({

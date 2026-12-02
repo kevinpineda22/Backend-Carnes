@@ -873,6 +873,27 @@ test("vincularRecepcion: una de solo vísceras se asocia sin sede (sin RPC de v�
   assert.equal(rpcs.filter((x) => x.nombre === "carnes_preliq_vincular").length, 0);
 });
 
+test("obtener (res): la sede suma las vísceras anticipadas asociadas a la recepción de su taller", async () => {
+  tablas.carnes_preliquidacion_sedes = [sede({ id: 11, recepcion_id: 101, animales: 4, orden: 1 })];
+  tablas.carnes_recepciones = [
+    recepcion({ id: 101, preliquidacion_id: 1 }),
+    recepcion({ id: 150, solo_visceras: true, taller_recepcion_id: 101, novillos: "4", fecha_ingreso: "2026-11-21" }),
+  ];
+  tablas.carnes_recepcion_items = [
+    ...itemsCarne(101, 100),
+    { id: 1501, recepcion_id: 150, tipo: "vicera", bloque: "bonificacion", cantidad: "12.4", costo_base: "5000", descripcion: "Mondongo", orden: 2 },
+  ];
+  // Una corrección posterior que devuelve vísceras al taller no se suma: cuentan solo las anticipadas.
+  tablas.carnes_recepcion_items.push({ id: 1011, recepcion_id: 101, tipo: "vicera", cantidad: "7.2", costo_base: "5000", descripcion: "Higado", orden: 2 });
+  const r = await Modelo.obtener(1);
+  const s11 = r.sedes.find((x) => x.id === 11);
+  assert.equal(s11.valor_viceras, "62000.00");
+  assert.deepEqual(s11.visceras_anticipadas_de, [150]);
+  // Asociada al taller, no a la preliquidación: no se cuenta otra vez como anticipada sin sede.
+  assert.deepEqual(r.visceras_anticipadas, []);
+  assert.equal(r.calculo.visceras_anticipadas, undefined);
+});
+
 test("obtener (cerdo): la utilidad usa las retomas repartidas por animales, no vísceras", async () => {
   tablas.carnes_preliquidaciones = [cabecera({ especie: "cerdo", animales: 10 })];
   tablas.carnes_preliquidacion_sedes = [

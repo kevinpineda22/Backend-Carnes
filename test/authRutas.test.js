@@ -97,6 +97,10 @@ const SIN_GUARD_DE_ADMIN = [
   "GET /recepciones/:id",
   "DELETE /recepciones/:id",
   "PATCH /recepciones/:id",
+  // El recibidor asocia al taller las vísceras que llegaron antes (sql/051).
+  "GET /recepciones/:id/visceras-anticipadas",
+  "POST /recepciones/:id/visceras-anticipadas",
+  "DELETE /recepciones/:id/visceras-anticipadas/:soloId",
   "POST /recepciones/:id/items",
   "DELETE /recepciones/:id/items/:itemId",
   "POST /recepciones/:id/finalizar",

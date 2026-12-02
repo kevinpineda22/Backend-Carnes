@@ -19,6 +19,8 @@ export const COLUMNAS_RECEPCION = [
   "novillos",
   // sql/049: recepción de res con solo vísceras (anticipadas al taller).
   "solo_visceras",
+  // sql/051: en una de solo vísceras, la recepción del taller a la que pertenecen.
+  "taller_recepcion_id",
   "estado",
   "recibido_por",
   "recibido_at",

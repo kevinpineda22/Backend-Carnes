@@ -3170,6 +3170,23 @@ export async function anularViscerasRecepcion(recepcionId, { por = null, motivo 
   return { anulados: anulados.map((a) => ({ id: a.id, referencia: a.referencia })) };
 }
 
+/** ¿La recepción (un taller) tiene vísceras anticipadas asociadas (sql/051)? */
+async function tieneViscerasAnticipadas(recepcionId) {
+  const { data, error } = await supabase
+    .from("carnes_recepciones")
+    .select("id")
+    .eq("taller_recepcion_id", recepcionId)
+    .limit(1);
+  if (error) throw new Error(`Error al leer las vísceras anticipadas: ${error.message}`);
+  return (data || []).length > 0;
+}
+
+/** Estado del CEI de vísceras de una recepción: `ok` si hay uno vigente confirmado en SIESA. */
+export async function estadoCeiVisceras(recepcionId) {
+  const previa = await envioVigente(recepcionId, TIPO_VISCERAS_RECEPCION);
+  return previa?.estado ?? null;
+}
+
 // ─── Vísceras POR RECEPCIÓN (tipo visceras_recepcion, sql/025) ──────────────
 //
 // Con CARNES_SIESA_VISCERAS_AL_CIERRE las vísceras de res salen al cerrar la
@@ -3499,6 +3516,9 @@ export async function enviarViscerasPreliquidacion(
     if (automatico && (await intentosFallidosViscerasDe(recepcionId)) >= MAX_INTENTOS_VISCERAS_AUTOMATICOS) {
       return { ...base, estado: "agotado" };
     }
+
+    // Taller con vísceras anticipadas asociadas (sql/051): sus vísceras ya entraron con aquella recepción.
+    if (await tieneViscerasAnticipadas(recepcionId)) return { ...base, estado: "sin_visceras" };
 
     const armado = armarViscerasDe(recepcion);
     if (armado.vacio) return { ...base, estado: "sin_visceras" };

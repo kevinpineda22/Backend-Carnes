@@ -1,3 +1,4 @@
+import { createError } from "../middleware/errorHandler.js";
 import * as RecepcionModel from "../models/Recepcion.model.js";
 import { notificarRecepcionFinalizada, notificarConfirmacionRecibidor } from "../services/notificaciones.service.js";
 import * as SiesaEnvio from "../models/SiesaEnvio.model.js";
@@ -338,6 +339,35 @@ export async function siesaReferencias(req, res, next) {
   try {
     const data = await SiesaEnvio.enviosDeRecepcion(req.params.id);
     res.json({ ok: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** GET /api/recepciones/:id/visceras-anticipadas — `{ pendientes, asociadas }` del taller (res). */
+export async function viscerasAnticipadas(req, res, next) {
+  try {
+    res.json({ ok: true, data: await RecepcionModel.viscerasAnticipadasDeTaller(req.params.id) });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /api/recepciones/:id/visceras-anticipadas — Body `{ recepcion_id }`: la de solo vísceras a asociar. */
+export async function asociarViscerasAnticipadas(req, res, next) {
+  try {
+    res.json({ ok: true, data: await RecepcionModel.asociarViscerasAnticipadas(req.params.id, req.body.recepcion_id) });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** DELETE /api/recepciones/:id/visceras-anticipadas/:soloId */
+export async function quitarViscerasAnticipadas(req, res, next) {
+  try {
+    const soloId = Number(req.params.soloId);
+    if (!Number.isInteger(soloId) || soloId <= 0) throw createError(400, "Recepción inválida.");
+    res.json({ ok: true, data: await RecepcionModel.quitarViscerasAnticipadas(req.params.id, soloId) });
   } catch (error) {
     next(error);
   }

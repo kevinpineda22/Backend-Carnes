@@ -488,12 +488,18 @@ async function exigirBorrador(id) {
 export async function guardarBorrador(id, { novillos, observaciones, solo_visceras: soloVisceras, items = [] }) {
   const recepcion = await exigirBorrador(id);
 
-  // Solo vísceras (sql/049): únicamente res. Sin novillos: las vísceras que se calculan por novillo quedan
-  // en 0 y el recibidor digita lo que llegó de verdad.
+  // Solo vísceras (sql/049): únicamente res. Lleva novillos (para las vísceras calculadas) y las que se digitan.
   if (soloVisceras === true && recepcion.especie !== "res") {
     throw createError(409, "Solo las recepciones de res pueden ser de solo vísceras.");
   }
   const esSoloVisceras = soloVisceras ?? Boolean(recepcion.solo_visceras);
+  // Taller con vísceras anticipadas asociadas (sql/051): sus vísceras ya entraron a SIESA con aquella recepción;
+  // las de este taller quedan en 0 (ni las calculadas ni las digitadas se vuelven a ingresar).
+  const tieneAsociadas = await tieneViscerasAsociadas(recepcion.id);
+  if (soloVisceras === true && tieneAsociadas) {
+    throw createError(409, "Este taller tiene vísceras anticipadas asociadas: quitalas antes de marcarlo como solo vísceras.");
+  }
+  const conAnticipadas = !esSoloVisceras && tieneAsociadas;
 
   const porId = new Map(recepcion.items.map((i) => [String(i.id), i]));
   const filas = [];
@@ -528,11 +534,8 @@ export async function guardarBorrador(id, { novillos, observaciones, solo_viscer
   // Tolerante sin sql/016: `item.factor_novillo` da `undefined` en cada renglón
   // si la columna no existe todavía, así que el `continue` de abajo los salta a
   // todos y el guardado sigue funcionando exactamente igual que antes.
-  const novillosVigentes = esSoloVisceras
-    ? 0
-    : novillos !== undefined
-      ? Number(novillos) || 0
-      : Number(recepcion.novillos) || 0;
+  const novillosVigentes =
+    novillos !== undefined ? Number(novillos) || 0 : Number(recepcion.novillos) || 0;
   const porFilaId = new Map(filas.map((f) => [String(f.id), f]));
   for (const item of recepcion.items) {
     if (item.factor_novillo === null || item.factor_novillo === undefined) continue;
@@ -557,6 +560,10 @@ export async function guardarBorrador(id, { novillos, observaciones, solo_viscer
     }
   }
 
+  if (conAnticipadas) {
+    for (const f of filas) if (f.tipo === "vicera") f.cantidad = 0;
+  }
+
   if (filas.length) {
     const { error } = await supabase.from(TABLE_ITEMS).upsert(filas);
     if (error) throw new Error(`Error al guardar las cantidades: ${error.message}`);
@@ -566,7 +573,6 @@ export async function guardarBorrador(id, { novillos, observaciones, solo_viscer
   if (novillos !== undefined) cambios.novillos = Number(novillos) || 0;
   if (observaciones !== undefined) cambios.observaciones = observaciones;
   if (soloVisceras !== undefined) cambios.solo_visceras = soloVisceras;
-  if (esSoloVisceras && Number(recepcion.novillos) !== 0) cambios.novillos = 0;
 
   // `iniciado_at` marca cuándo EMPEZÓ de verdad la recepción: el primer
   // guardado que trae una cantidad mayor a cero.
@@ -1042,11 +1048,17 @@ export async function descartar(id) {
 export async function eliminarRecepcionAdmin(id) {
   const { data, error } = await supabase
     .from(TABLE)
-    .select("id, estado, liquidacion_id, sede:carnes_sedes ( nombre )")
+    .select("id, estado, liquidacion_id, taller_recepcion_id, sede:carnes_sedes ( nombre )")
     .eq("id", id)
     .maybeSingle();
   if (error) throw new Error(`Error al leer la recepción: ${error.message}`);
   if (!data) throw createError(404, "Recepción no encontrada.");
+  if (data.taller_recepcion_id) {
+    throw createError(
+      409,
+      `Sus vísceras están asociadas al taller #${data.taller_recepcion_id}: quitalas de ese taller antes de eliminarla.`,
+    );
+  }
 
   const envios = await SiesaEnvioModel.enviosDeRecepcion(id);
   const { ok, motivo } = puedeEliminarRecepcion({
@@ -1178,15 +1190,14 @@ export async function finalizar(id, { recibido_por, recibidor, firma_data }, db 
   // dato del que dependen. La regla vive en `shared/novillosObligatorio.js` y solo
   // aplica al finalizar: las filas ya cerradas con 0 no se tocan.
   //
-  // Solo vísceras (sql/049): no hay novillos ni cortes. Se exige que no traiga cortes (serían de un taller
-  // que todavía no llegó) y que traiga alguna víscera.
+  // Solo vísceras (sql/049): también pide novillos (las vísceras calculadas salen de ellos), sin cortes
+  // (serían de un taller que todavía no llegó) y con alguna víscera.
   if (recepcion.solo_visceras) {
     const problema = validarSoloVisceras(recepcion);
     if (problema) throw createError(409, problema, "SOLO_VISCERAS_INVALIDA");
-  } else {
-    const novillosOk = validarNovillosCierre(recepcion.novillos);
-    if (!novillosOk.ok) throw createError(400, novillosOk.mensaje, novillosOk.codigo);
   }
+  const novillosOk = validarNovillosCierre(recepcion.novillos);
+  if (!novillosOk.ok) throw createError(400, novillosOk.mensaje, novillosOk.codigo);
 
   const idListado = idRecibidorListado(recibidor);
   const fila = idListado === null ? null : await RecibidorModel.obtenerPorId(idListado);
@@ -1248,4 +1259,129 @@ export async function reabrir(id, db = supabase) {
     if (!faltaMigracion027(e)) throw e;
     return cambiarEstado(id, ESTADOS.BORRADOR, {}, db);
   }
+}
+
+// ─── Vísceras anticipadas del taller (sql/049 + sql/051) ───────────────────
+//
+// Cuando a una sede de res llegan primero las vísceras, el recibidor cierra una recepción "solo vísceras"
+// (novillos + vísceras, sin cortes) y esas vísceras se ingresan a SIESA al cerrarla. Cuando llega el taller a
+// esa sede, al abrirlo el recibidor ve esas vísceras pendientes y las asocia: el taller ya no ingresa vísceras
+// (las suyas quedan en 0) y la preliquidación usa las de la recepción anticipada para la utilidad de la sede.
+// Se asocia o se quita solo con el taller en Borrador: al cerrarlo, la preliquidación ya las cuenta.
+
+/** Días hacia atrás en que se ofrecen vísceras anticipadas pendientes al abrir un taller. */
+export const DIAS_VISCERAS_PENDIENTES = 14;
+
+const CAMPOS_ANTICIPADA = "id, sede_id, fecha_ingreso, novillos, estado, recibido_at";
+
+async function tieneViscerasAsociadas(tallerId) {
+  const { data, error } = await supabase.from(TABLE).select("id").eq("taller_recepcion_id", tallerId).limit(1);
+  if (error) throw new Error(`Error al leer las vísceras anticipadas: ${error.message}`);
+  return (data || []).length > 0;
+}
+
+/**
+ * Vísceras anticipadas de un taller: las ya asociadas y las pendientes de su sede (solo vísceras cerradas, sin
+ * taller ni preliquidación, de los últimos `DIAS_VISCERAS_PENDIENTES` días), cada una con sus vísceras > 0.
+ */
+export async function viscerasAnticipadasDeTaller(tallerId) {
+  const taller = await obtener(tallerId);
+  if (taller.especie !== "res" || taller.solo_visceras) return { pendientes: [], asociadas: [] };
+  const desde = hoyBogota(new Date(Date.now() - DIAS_VISCERAS_PENDIENTES * 24 * 60 * 60 * 1000));
+  const [asociadas, pendientes] = await Promise.all([
+    supabase.from(TABLE).select(CAMPOS_ANTICIPADA).eq("taller_recepcion_id", taller.id).order("id"),
+    supabase
+      .from(TABLE)
+      .select(CAMPOS_ANTICIPADA)
+      .eq("especie", "res")
+      .eq("sede_id", taller.sede_id)
+      .eq("solo_visceras", true)
+      .eq("estado", ESTADOS.APROBADO)
+      .is("taller_recepcion_id", null)
+      .is("preliquidacion_id", null)
+      .gte("fecha_ingreso", desde)
+      .order("id"),
+  ]);
+  const error = asociadas.error || pendientes.error;
+  if (error) throw new Error(`Error al leer las vísceras anticipadas: ${error.message}`);
+  const todas = [...(asociadas.data || []), ...(pendientes.data || [])];
+  let visceras = [];
+  if (todas.length) {
+    const { data, error: errorItems } = await supabase
+      .from(TABLE_ITEMS)
+      .select("recepcion_id, descripcion, cantidad, unidad")
+      .in("recepcion_id", todas.map((r) => r.id))
+      .eq("tipo", "vicera");
+    if (errorItems) throw new Error(`Error al leer las vísceras anticipadas: ${errorItems.message}`);
+    visceras = data || [];
+  }
+  const estadosCei = new Map(
+    await Promise.all(todas.map(async (r) => [String(r.id), await SiesaEnvioModel.estadoCeiVisceras(r.id)])),
+  );
+  const conVisceras = (r) => ({
+    ...r,
+    siesa: estadosCei.get(String(r.id)) ?? null,
+    visceras: visceras
+      .filter((i) => String(i.recepcion_id) === String(r.id) && Number(i.cantidad) > 0)
+      .map(({ descripcion, cantidad, unidad }) => ({ descripcion, cantidad: Number(cantidad), unidad: unidad ?? null })),
+  });
+  return { pendientes: (pendientes.data || []).map(conVisceras), asociadas: (asociadas.data || []).map(conVisceras) };
+}
+
+async function exigirTallerRes(tallerId) {
+  const taller = await exigirBorrador(tallerId);
+  if (taller.especie !== "res" || taller.solo_visceras) {
+    throw createError(409, "Solo un taller de res (que no sea de solo vísceras) recibe vísceras anticipadas.");
+  }
+  return taller;
+}
+
+/** Asocia vísceras anticipadas pendientes de la sede al taller (en Borrador) y deja en 0 las vísceras del taller. */
+export async function asociarViscerasAnticipadas(tallerId, soloId) {
+  const taller = await exigirTallerRes(tallerId);
+  // Solo las que ya están en SIESA: si no, el taller quedaría sin vísceras y esas nunca entrarían.
+  if ((await SiesaEnvioModel.estadoCeiVisceras(soloId)) !== "ok") {
+    throw createError(
+      409,
+      `Las vísceras de la recepción #${soloId} todavía no están en SIESA: el administrador debe reenviarlas antes de asociarlas.`,
+    );
+  }
+  const { data, error } = await supabase
+    .from(TABLE)
+    .update({ taller_recepcion_id: taller.id })
+    .eq("id", soloId)
+    .eq("solo_visceras", true)
+    .eq("especie", "res")
+    .eq("sede_id", taller.sede_id)
+    .eq("estado", ESTADOS.APROBADO)
+    .is("taller_recepcion_id", null)
+    .is("preliquidacion_id", null)
+    .select("id");
+  if (error) throw new Error(`Error al asociar las vísceras: ${error.message}`);
+  if (!data?.length) throw createError(409, "Esas vísceras ya no están pendientes para esta sede.");
+
+  const { error: errorItems } = await supabase
+    .from(TABLE_ITEMS)
+    .update({ cantidad: 0 })
+    .eq("recepcion_id", taller.id)
+    .eq("tipo", "vicera");
+  if (errorItems) throw new Error(`Error al limpiar las vísceras del taller: ${errorItems.message}`);
+
+  return { recepcion: await obtener(taller.id), ...(await viscerasAnticipadasDeTaller(taller.id)) };
+}
+
+/** Quita unas vísceras anticipadas del taller (en Borrador): vuelven a quedar pendientes. */
+export async function quitarViscerasAnticipadas(tallerId, soloId) {
+  const taller = await exigirTallerRes(tallerId);
+  const { data, error } = await supabase
+    .from(TABLE)
+    .update({ taller_recepcion_id: null })
+    .eq("id", soloId)
+    .eq("taller_recepcion_id", taller.id)
+    .select("id");
+  if (error) throw new Error(`Error al quitar las vísceras: ${error.message}`);
+  if (!data?.length) throw createError(404, "Esas vísceras no están asociadas a este taller.");
+  // Las vísceras calculadas del taller vuelven a salir de sus novillos (las digitadas, el recibidor las carga).
+  await guardarBorrador(taller.id, { items: [] });
+  return { recepcion: await obtener(taller.id), ...(await viscerasAnticipadasDeTaller(taller.id)) };
 }

@@ -569,25 +569,17 @@ export async function crear(especie, datos = {}, { por = null, barrer = barrerAl
   const respuesta = exigirOk(await llamarRpc("carnes_preliq_crear", { p_especie: especie, p_datos: pDatos }));
   // Las recepciones que se cerraron cuando no había preliquidación abierta entran ahora (ver `barrerAlCrear`).
   const barrido = await barrer(respuesta.preliquidacion_id);
-  const viscerasAnticipadas = especie === "res" ? await vincularViscerasPendientes(respuesta.preliquidacion_id) : [];
-  return {
-    ...(await obtener(respuesta.preliquidacion_id)),
-    barrido: viscerasAnticipadas.length ? { ...barrido, visceras_anticipadas: viscerasAnticipadas } : barrido,
-  };
+  return { ...(await obtener(respuesta.preliquidacion_id)), barrido };
 }
 
-// ─── Vísceras anticipadas (recepciones "solo vísceras", sql/049) ───────────
+// ─── Vísceras anticipadas (recepciones "solo vísceras", sql/049 + sql/051) ─
 //
-// A una sede de res pueden llegar solo las vísceras y el taller días después, en una entrega que puede traer
-// varias sedes. La recepción de solo vísceras manda su CEI al cerrar (como cualquiera que no está en una
-// preliquidación) y NO ocupa sede: se asocia a la preliquidación del taller con `preliquidacion_id`. Con la
-// regla de servicio global de res, su valor solo suma a la utilidad total (más servicio de compra a repartir
-// entre las sedes con animales); no recibe gasto ni servicio y no manda oficial.
-//
-// Se asocia o se suelta solo antes de liquidar: después, el servicio ya se congeló en las sedes.
-
-/** Días hacia atrás en que el barrido al crear busca recepciones de solo vísceras pendientes. */
-export const DIAS_VISCERAS_ANTICIPADAS = 14;
+// A una sede de res pueden llegar solo las vísceras y el taller días después. La recepción de solo vísceras
+// manda su CEI al cerrar y NO ocupa sede. Lo normal es que el recibidor la asocie a la recepción del taller
+// de esa sede (`taller_recepcion_id`, ver Recepcion.model.js): la sede de ese taller suma esas vísceras
+// (`leerViscerasDeTalleres`). Si eso no pasó (el taller no llegó a esa sede, se olvidó asociar), el admin
+// puede asociarla a la preliquidación (`preliquidacion_id`, sin sede): su valor suma solo a la utilidad
+// total. Nunca las dos (CHECK de sql/051). Se asocia o se suelta solo antes de liquidar.
 
 /** Recepciones de solo vísceras asociadas a la preliquidación, con sus renglones. */
 async function leerViscerasAnticipadas(id) {
@@ -628,6 +620,7 @@ export async function vincularViscerasAnticipada(id, recepcionId) {
     .eq("especie", "res")
     .eq("estado", ESTADOS.APROBADO)
     .is("preliquidacion_id", null)
+    .is("taller_recepcion_id", null)
     .select("id");
   if (error) throw new Error(`Error al asociar las vísceras anticipadas: ${error.message}`);
   if (!data?.length) {
@@ -671,40 +664,6 @@ export async function liberarViscerasAnticipadas(id, { log = console } = {}) {
     if (error) throw new Error(error.message);
   } catch (e) {
     log.error?.(`Preliquidación ${id}: no se pudieron liberar las vísceras anticipadas (${e?.message}).`);
-  }
-}
-
-/**
- * Barrido al crear una preliquidación de res: asocia las recepciones de solo vísceras cerradas en los últimos
- * `DIAS_VISCERAS_ANTICIPADAS` días que siguen sin preliquidación. Nunca lanza: crear no falla por esto.
- * @returns {Promise<number[]>} ids de las recepciones asociadas
- */
-export async function vincularViscerasPendientes(id, { ahora = new Date(), log = console } = {}) {
-  try {
-    const desde = diaBogota(new Date(new Date(ahora).getTime() - DIAS_VISCERAS_ANTICIPADAS * 24 * MS_HORA));
-    const { data, error } = await supabase
-      .from(T_RECEPCIONES)
-      .select("id")
-      .eq("especie", "res")
-      .eq("estado", ESTADOS.APROBADO)
-      .eq("solo_visceras", true)
-      .is("preliquidacion_id", null)
-      .gte("fecha_ingreso", desde)
-      .order("id");
-    if (error) throw new Error(error.message);
-    const asociadas = [];
-    for (const { id: recepcionId } of data || []) {
-      try {
-        await vincularViscerasAnticipada(id, recepcionId);
-        asociadas.push(recepcionId);
-      } catch (e) {
-        log.error?.(`Preliquidación ${id}: no se asoció la recepción de vísceras ${recepcionId} (${e?.message}).`);
-      }
-    }
-    return asociadas;
-  } catch (e) {
-    log.error?.(`Preliquidación ${id}: barrido de vísceras anticipadas falló (${e?.message}).`);
-    return [];
   }
 }
 
@@ -867,7 +826,7 @@ export async function leerPendientesDeVincular(cabecera, { limite = MAX_BARRIDO,
   if (desde) consulta = consulta.gte("recibido_at", new Date(desde).toISOString());
   const { data, error } = await consulta.order("fecha_ingreso").order("recibido_at").order("id").limit(limite);
   if (error) throw new Error(`Error al leer las recepciones pendientes: ${error.message}`);
-  // Las de solo vísceras no ocupan sede: las asocia `vincularViscerasPendientes`.
+  // Las de solo vísceras no ocupan sede: se asocian al taller (sql/051) o, a mano, a la preliquidación.
   return (data || []).filter(
     (r) => !r.solo_visceras && enVentana({ ingreso: r.fecha_ingreso, ventanaFin: cabecera.ventana_fin }),
   );
@@ -1240,15 +1199,25 @@ async function calcular({
       : [],
   );
 
+  // Vísceras anticipadas asociadas a la recepción del taller de cada sede (sql/051): cuentan como suyas.
+  const anticipadasDeTaller =
+    cabecera.especie === "res" ? await leerViscerasDeTalleres(costeables.map((s) => s.recepcion_id)) : new Map();
+
   const entradas = costeables.map((s) => {
     const itemsSede = items.filter((i) => String(i.recepcion_id) === String(s.recepcion_id));
+    // Con vísceras anticipadas asociadas, las del taller no cuentan (ya entraron con aquella recepción):
+    // así una corrección posterior de las vísceras del taller no las suma dos veces.
+    const anticipadas = anticipadasDeTaller.get(String(s.recepcion_id))?.items ?? null;
     return {
       sede: s,
       costeo: {
         items: itemsSede.filter(ES_PRODUCTO),
         gastoSedeCent: montoPorSede.get(String(s.id)),
         especie: cabecera.especie,
-        valorVicerasCent: valorVicerasSede({ items: itemsSede }, cabecera.especie),
+        valorVicerasCent: valorVicerasSede(
+          { items: anticipadas ? [...itemsSede.filter((i) => i.tipo !== "vicera"), ...anticipadas] : itemsSede },
+          cabecera.especie,
+        ),
         valorRetomasCent: retomasPorSede.get(String(s.id)) ?? 0n,
       },
     };
@@ -1296,7 +1265,32 @@ async function calcular({
     porSede.set(String(s.id), { ...costeo.plan, bloqueos });
     detalle.set(String(s.id), costeo.costeoFinal);
   }
-  return { gasto, resumen, porSede, detalle };
+  return { gasto, resumen, porSede, detalle, anticipadasDeTaller };
+}
+
+/**
+ * Recepciones de solo vísceras asociadas a estas recepciones de taller, con sus renglones de víscera.
+ * @returns {Promise<Map<string, {recepcionIds: number[], items: object[]}>>} por id de la recepción del taller
+ */
+async function leerViscerasDeTalleres(tallerIds) {
+  const porTaller = new Map();
+  if (!tallerIds.length) return porTaller;
+  const { data, error } = await supabase
+    .from(T_RECEPCIONES)
+    .select("id, taller_recepcion_id")
+    .in("taller_recepcion_id", tallerIds);
+  if (error) throw new Error(`Error al leer las vísceras anticipadas de los talleres: ${error.message}`);
+  const anticipadas = data || [];
+  if (!anticipadas.length) return porTaller;
+  const items = await leerRenglones(anticipadas.map((r) => r.id));
+  for (const r of anticipadas) {
+    const clave = String(r.taller_recepcion_id);
+    const actual = porTaller.get(clave) ?? { recepcionIds: [], items: [] };
+    actual.recepcionIds.push(r.id);
+    actual.items.push(...items.filter((i) => String(i.recepcion_id) === String(r.id) && i.tipo === "vicera"));
+    porTaller.set(clave, actual);
+  }
+  return porTaller;
 }
 
 /**
@@ -1478,6 +1472,7 @@ export async function obtener(id) {
   let calculoError;
   let porSede = new Map();
   let detalle = new Map();
+  let anticipadasDeTaller = new Map();
   // Renglones de TODAS las sedes con recepción (también las bloqueadas): una sola consulta, sin N+1.
   let items = null;
   try {
@@ -1487,6 +1482,7 @@ export async function obtener(id) {
     calculo = r.resumen;
     porSede = r.porSede;
     detalle = r.detalle;
+    anticipadasDeTaller = r.anticipadasDeTaller ?? new Map();
   } catch (error) {
     calculoError = error.message;
     // El bloqueo de cabecera no depende de los renglones: un fallo de lectura no debe ocultarlo.
@@ -1505,7 +1501,11 @@ export async function obtener(id) {
     }
   }
 
-  const sedes = contexto.sedes.map((s) => conUtilidadFinal(armarSede(s)));
+  // Recepciones de solo vísceras cuyas vísceras cuenta cada sede (asociadas a su taller, sql/051).
+  const sedes = contexto.sedes.map((s) => ({
+    ...conUtilidadFinal(armarSede(s)),
+    visceras_anticipadas_de: anticipadasDeTaller.get(String(s.recepcion_id))?.recepcionIds ?? [],
+  }));
   function armarSede(s) {
     const consolidado = consolidadoSede(s, items);
     const { congelada, guardadoDesactualizado } = estadoCosteoSede(s, contexto.cabecera);
