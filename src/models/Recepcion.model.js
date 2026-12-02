@@ -20,6 +20,7 @@ import { armarRecibidor, idRecibidorListado, validarFirma } from "../shared/fina
 import * as RecibidorModel from "./Recibidor.model.js";
 import { agruparPor, enLotes } from "../shared/adminProveedor.js";
 import { validarNovillosCierre } from "../shared/novillosObligatorio.js";
+import { validarSoloVisceras } from "../shared/soloVisceras.js";
 import {
   COLUMNAS_HISTORIAL_TALLERES,
   COLUMNAS_ITEMS_HISTORIAL_TALLERES,
@@ -484,8 +485,15 @@ async function exigirBorrador(id) {
  * rechazar el guardado entero por un renglón de más le haría perder al recibidor
  * todo lo que digitó.
  */
-export async function guardarBorrador(id, { novillos, observaciones, items = [] }) {
+export async function guardarBorrador(id, { novillos, observaciones, solo_visceras: soloVisceras, items = [] }) {
   const recepcion = await exigirBorrador(id);
+
+  // Solo vísceras (sql/049): únicamente res. Sin novillos: las vísceras que se calculan por novillo quedan
+  // en 0 y el recibidor digita lo que llegó de verdad.
+  if (soloVisceras === true && recepcion.especie !== "res") {
+    throw createError(409, "Solo las recepciones de res pueden ser de solo vísceras.");
+  }
+  const esSoloVisceras = soloVisceras ?? Boolean(recepcion.solo_visceras);
 
   const porId = new Map(recepcion.items.map((i) => [String(i.id), i]));
   const filas = [];
@@ -520,8 +528,11 @@ export async function guardarBorrador(id, { novillos, observaciones, items = [] 
   // Tolerante sin sql/016: `item.factor_novillo` da `undefined` en cada renglón
   // si la columna no existe todavía, así que el `continue` de abajo los salta a
   // todos y el guardado sigue funcionando exactamente igual que antes.
-  const novillosVigentes =
-    novillos !== undefined ? Number(novillos) || 0 : Number(recepcion.novillos) || 0;
+  const novillosVigentes = esSoloVisceras
+    ? 0
+    : novillos !== undefined
+      ? Number(novillos) || 0
+      : Number(recepcion.novillos) || 0;
   const porFilaId = new Map(filas.map((f) => [String(f.id), f]));
   for (const item of recepcion.items) {
     if (item.factor_novillo === null || item.factor_novillo === undefined) continue;
@@ -554,6 +565,8 @@ export async function guardarBorrador(id, { novillos, observaciones, items = [] 
   const cambios = {};
   if (novillos !== undefined) cambios.novillos = Number(novillos) || 0;
   if (observaciones !== undefined) cambios.observaciones = observaciones;
+  if (soloVisceras !== undefined) cambios.solo_visceras = soloVisceras;
+  if (esSoloVisceras && Number(recepcion.novillos) !== 0) cambios.novillos = 0;
 
   // `iniciado_at` marca cuándo EMPEZÓ de verdad la recepción: el primer
   // guardado que trae una cantidad mayor a cero.
@@ -1164,8 +1177,16 @@ export async function finalizar(id, { recibido_por, recibidor, firma_data }, db 
   // falda) quedan TODAS en 0 — no porque no llegaron, sino porque nadie cargó el
   // dato del que dependen. La regla vive en `shared/novillosObligatorio.js` y solo
   // aplica al finalizar: las filas ya cerradas con 0 no se tocan.
-  const novillosOk = validarNovillosCierre(recepcion.novillos);
-  if (!novillosOk.ok) throw createError(400, novillosOk.mensaje, novillosOk.codigo);
+  //
+  // Solo vísceras (sql/049): no hay novillos ni cortes. Se exige que no traiga cortes (serían de un taller
+  // que todavía no llegó) y que traiga alguna víscera.
+  if (recepcion.solo_visceras) {
+    const problema = validarSoloVisceras(recepcion);
+    if (problema) throw createError(409, problema, "SOLO_VISCERAS_INVALIDA");
+  } else {
+    const novillosOk = validarNovillosCierre(recepcion.novillos);
+    if (!novillosOk.ok) throw createError(400, novillosOk.mensaje, novillosOk.codigo);
+  }
 
   const idListado = idRecibidorListado(recibidor);
   const fila = idListado === null ? null : await RecibidorModel.obtenerPorId(idListado);

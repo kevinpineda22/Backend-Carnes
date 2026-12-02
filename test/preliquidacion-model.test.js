@@ -818,6 +818,61 @@ test("obtener (res): con vinculación parcial la sede recibe TODO el servicio de
   assert.equal(servicioCent, (utilidadCent + 1n) / 2n);
 });
 
+test("obtener (res): las vísceras anticipadas (solo vísceras, sin sede) suman a la utilidad total y al servicio", async () => {
+  tablas.carnes_preliquidacion_sedes = [sede({ id: 11, recepcion_id: 101, animales: 4, orden: 1 })];
+  tablas.carnes_recepciones = [
+    recepcion({ id: 101, preliquidacion_id: 1 }),
+    recepcion({ id: 150, preliquidacion_id: 1, solo_visceras: true, novillos: "0", sede_id: 4, fecha_ingreso: "2026-11-21" }),
+  ];
+  tablas.carnes_recepcion_items = [
+    ...itemsCarne(101, 100),
+    { id: 1501, recepcion_id: 150, tipo: "vicera", bloque: "bonificacion", cantidad: "12.4", costo_base: "5000", descripcion: "Mondongo", orden: 2 },
+  ];
+
+  const r = await Modelo.obtener(1);
+  const s11 = r.sedes.find((x) => x.id === 11);
+  const cent = (t) => BigInt(String(t).replace(".", ""));
+  const anticipadaCent = 6_200_000n; // 12,4 kg x 5.000 = 62.000,00
+  assert.equal(r.calculo.visceras_anticipadas, "62000.00");
+  assert.deepEqual(r.visceras_anticipadas, [
+    { recepcion_id: 150, sede_id: 4, fecha_ingreso: "2026-11-21", valor_viceras: "62000.00" },
+  ]);
+  // La recepción de solo vísceras no es una sede.
+  assert.equal(r.sedes.length, 1);
+  // Única sede con animales: recibe (su utilidad + las anticipadas) / 2, redondeo hacia afuera del cero.
+  const total = cent(s11.utilidad) + anticipadaCent;
+  assert.equal(cent(s11.servicio_compra), (total + 1n) / 2n);
+});
+
+test("vísceras anticipadas: se asocia una de solo vísceras cerrada y pendiente; no una normal ni con la preliquidación liquidada", async () => {
+  tablas.carnes_recepciones = [
+    recepcion({ id: 150, estado: "Aprobado", solo_visceras: true, novillos: "0" }),
+    recepcion({ id: 151, estado: "Aprobado" }),
+  ];
+  const r = await Modelo.vincularViscerasAnticipada(1, 150);
+  assert.equal(r.resultado, "visceras_anticipadas");
+  assert.equal(tablas.carnes_recepciones[0].preliquidacion_id, 1);
+
+  await assert.rejects(Modelo.vincularViscerasAnticipada(1, 151), (e) => e.statusCode === 409);
+  assert.equal(tablas.carnes_recepciones[1].preliquidacion_id, null);
+
+  // Ya asociada: quitarla la deja pendiente otra vez.
+  await Modelo.desvincularViscerasAnticipada(1, 150);
+  assert.equal(tablas.carnes_recepciones[0].preliquidacion_id, null);
+
+  tablas.carnes_preliquidaciones = [cabecera({ liquidada_at: "2026-11-23T21:30:00Z" })];
+  await assert.rejects(Modelo.vincularViscerasAnticipada(1, 150), (e) => e.statusCode === 409);
+  assert.equal(tablas.carnes_recepciones[0].preliquidacion_id, null);
+});
+
+test("vincularRecepcion: una de solo vísceras se asocia sin sede (sin RPC de vínculo) y nunca automáticamente", async () => {
+  tablas.carnes_recepciones = [recepcion({ id: 150, estado: "Aprobado", solo_visceras: true, novillos: "0" })];
+  await assert.rejects(Modelo.vincularRecepcion(150), (e) => e.statusCode === 409);
+  const r = await Modelo.vincularRecepcion(150, { preliquidacionId: 1 });
+  assert.equal(r.resultado, "visceras_anticipadas");
+  assert.equal(rpcs.filter((x) => x.nombre === "carnes_preliq_vincular").length, 0);
+});
+
 test("obtener (cerdo): la utilidad usa las retomas repartidas por animales, no vísceras", async () => {
   tablas.carnes_preliquidaciones = [cabecera({ especie: "cerdo", animales: 10 })];
   tablas.carnes_preliquidacion_sedes = [

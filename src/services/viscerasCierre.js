@@ -71,7 +71,15 @@ function dependenciasPorDefecto() {
 export async function viscerasAlCerrar(recepcion, { inicioPeticion }, dependencias = {}) {
   const deps = { ...dependenciasPorDefecto(), ...dependencias };
   const alCierre = async () =>
-    sinTiempoComoError(await deps.enviarViscerasRecepcion(recepcion.id, recepcion.recibido_por, { inicio: inicioPeticion }));
+    sinTiempoComoError(
+      await deps.enviarViscerasRecepcion(recepcion.id, recepcion.recibido_por, {
+        inicio: inicioPeticion,
+        ...(recepcion?.solo_visceras ? { soloVisceras: true } : {}),
+      }),
+    );
+
+  // Solo vísceras (sql/049): nunca la lleva una preliquidación con sede; su CEI sale siempre al cerrar.
+  if (recepcion?.solo_visceras) return { diferidas: false, resultado: await alCierre() };
 
   // Solo la res con el módulo habilitado y con algo que mandar al cierre puede ser de la preliquidación.
   // Sin SIESA o sin la bandera `enviarViscerasRecepcion` responde "apagado" sin tocar la base: no hay nada que decidir.

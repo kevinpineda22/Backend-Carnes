@@ -204,3 +204,23 @@ test("cerdo, módulo apagado o bandera apagada: no se lee el vínculo (nada que 
     assert.equal(llamadas.leer.length, 0);
   }
 });
+
+test("solo vísceras: CEI al cierre siempre, aun con la bandera apagada y sin consultar la preliquidación", async () => {
+  const { deps, llamadas } = armar({ vincularia: true });
+  let consultas = 0;
+  const r = await viscerasAlCerrar(
+    recepcion({ solo_visceras: true }),
+    { inicioPeticion: 1000 },
+    {
+      ...deps,
+      viscerasAlCierre: () => false,
+      recepcionSeVincularia: async () => {
+        consultas += 1;
+        return true;
+      },
+    },
+  );
+  assert.equal(r.diferidas, false);
+  assert.equal(consultas, 0);
+  assert.deepEqual(llamadas.enviar, [{ id: 7, por: "ana", opciones: { inicio: 1000, soloVisceras: true } }]);
+});

@@ -3295,9 +3295,10 @@ const respuestaViscerasMandadas = (base, r) => ({
  * `inicio` es cuándo empezó el pedido de cierre: el presupuesto de 90 s se cuenta
  * desde ahí. Por defecto, ahora (el cierre las manda en paralelo con la inicial).
  */
-export async function enviarViscerasRecepcion(recepcionId, por, { inicio = Date.now() } = {}) {
+export async function enviarViscerasRecepcion(recepcionId, por, { inicio = Date.now(), soloVisceras = false } = {}) {
   const base = { tipo: TIPO_VISCERAS_RECEPCION, recepcion_id: recepcionId };
-  if (!siesaActivo() || !viscerasAlCierre()) return { ...base, estado: "apagado" };
+  // Una recepción de solo vísceras (sql/049) no tiene otra salida a SIESA: no depende de la bandera.
+  if (!siesaActivo() || (!viscerasAlCierre() && !soloVisceras)) return { ...base, estado: "apagado" };
   try {
     const recepcion = await cargarRecepcion(recepcionId);
     if (recepcion.especie !== "res") return { ...base, estado: "no_aplica" };
@@ -3611,13 +3612,15 @@ export async function reintentarViscerasRecepcion(recepcionId, por) {
           "anulalo (y registrá la anulación) antes de mandar el documento de la recepción.",
       );
     }
-  } else if (!viscerasAlCierre()) {
+  }
+  const recepcion = await cargarRecepcion(recepcionId);
+  // Solo vísceras (sql/049): su CEI es la única salida de esas vísceras, con o sin la bandera.
+  if (!sede && !recepcion.solo_visceras && !viscerasAlCierre()) {
     throw createError(
       409,
       "El envío de vísceras al cierre está apagado (CARNES_SIESA_VISCERAS_AL_CIERRE no es true).",
     );
   }
-  const recepcion = await cargarRecepcion(recepcionId);
   if (recepcion.especie !== "res") {
     throw createError(409, "Solo las recepciones de res llevan vísceras para SIESA.");
   }

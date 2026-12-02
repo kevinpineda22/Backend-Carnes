@@ -56,6 +56,8 @@ router.put("/:id/retomas", validators.guardarRetomas, PreliquidacionesController
 
 router.post("/:id/recepciones", validators.vincularRecepciones, PreliquidacionesController.vincular);
 router.delete("/:id/sedes/:sedeId", PreliquidacionesController.desvincular);
+// Vísceras anticipadas (recepción de solo vísceras, sin sede): se asocian con POST /:id/recepciones y se quitan aquí.
+router.delete("/:id/visceras-anticipadas/:recepcionId", PreliquidacionesController.desvincularViscerasAnticipada);
 
 // Recalcular no enviadas: escritura normal (NO es drenaje), con interruptor y compuerta de auth.
 router.post("/:id/recalcular", validators.recalcularPreliquidacion, PreliquidacionesController.recalcular);

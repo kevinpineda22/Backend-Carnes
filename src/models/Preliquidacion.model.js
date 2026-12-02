@@ -426,6 +426,11 @@ export async function vincularRecepcion(
 ) {
   const recepcion = await leerRecepcion(recepcionId);
   if (recepcion.preliquidacion_id) throw resultadoAError({ resultado: "ya_vinculada" });
+  if (recepcion.solo_visceras) {
+    // Sin sede: se asocia por `preliquidacion_id` (ver `vincularViscerasAnticipada`). Solo a mano o por el barrido.
+    if (!preliquidacionId) throw resultadoAError({ resultado: "sin_preliquidacion" });
+    return vincularViscerasAnticipada(preliquidacionId, recepcion.id);
+  }
   const medirEn = cierraEnCorte ? (instante ?? instanteDeCierre(recepcion)) : null;
 
   return conReintentoVersion(async () => {
@@ -478,6 +483,8 @@ export async function vincularRecepcion(
  * @param {{especie: string, fecha_ingreso: string}} recepcion
  */
 export async function recepcionSeVincularia(recepcion) {
+  // Solo vísceras: sus vísceras salen al cierre (no esperan una oficial que esa recepción no tiene).
+  if (recepcion?.solo_visceras) return false;
   const abiertas = (await leerLista(T_PRELIQ, { especie: recepcion.especie, estado: "abierta" })) || [];
   return elegirPreliquidacion({
     abiertas,
@@ -562,7 +569,143 @@ export async function crear(especie, datos = {}, { por = null, barrer = barrerAl
   const respuesta = exigirOk(await llamarRpc("carnes_preliq_crear", { p_especie: especie, p_datos: pDatos }));
   // Las recepciones que se cerraron cuando no había preliquidación abierta entran ahora (ver `barrerAlCrear`).
   const barrido = await barrer(respuesta.preliquidacion_id);
-  return { ...(await obtener(respuesta.preliquidacion_id)), barrido };
+  const viscerasAnticipadas = especie === "res" ? await vincularViscerasPendientes(respuesta.preliquidacion_id) : [];
+  return {
+    ...(await obtener(respuesta.preliquidacion_id)),
+    barrido: viscerasAnticipadas.length ? { ...barrido, visceras_anticipadas: viscerasAnticipadas } : barrido,
+  };
+}
+
+// ─── Vísceras anticipadas (recepciones "solo vísceras", sql/049) ───────────
+//
+// A una sede de res pueden llegar solo las vísceras y el taller días después, en una entrega que puede traer
+// varias sedes. La recepción de solo vísceras manda su CEI al cerrar (como cualquiera que no está en una
+// preliquidación) y NO ocupa sede: se asocia a la preliquidación del taller con `preliquidacion_id`. Con la
+// regla de servicio global de res, su valor solo suma a la utilidad total (más servicio de compra a repartir
+// entre las sedes con animales); no recibe gasto ni servicio y no manda oficial.
+//
+// Se asocia o se suelta solo antes de liquidar: después, el servicio ya se congeló en las sedes.
+
+/** Días hacia atrás en que el barrido al crear busca recepciones de solo vísceras pendientes. */
+export const DIAS_VISCERAS_ANTICIPADAS = 14;
+
+/** Recepciones de solo vísceras asociadas a la preliquidación, con sus renglones. */
+async function leerViscerasAnticipadas(id) {
+  const { data, error } = await supabase
+    .from(T_RECEPCIONES)
+    .select("*")
+    .eq("preliquidacion_id", id)
+    .eq("solo_visceras", true)
+    .order("id");
+  if (error) throw new Error(`Error al leer las vísceras anticipadas: ${error.message}`);
+  const recepciones = data || [];
+  if (recepciones.length === 0) return [];
+  const items = await leerRenglones(recepciones.map((r) => r.id));
+  return recepciones.map((r) => ({ ...r, items: items.filter((i) => String(i.recepcion_id) === String(r.id)) }));
+}
+
+const noAsociable = (mensaje) => createError(409, mensaje, "visceras_anticipadas_no_asociable");
+
+function exigirAsociable(cabecera) {
+  if (cabecera.especie !== "res") throw noAsociable("Solo las preliquidaciones de res reciben vísceras anticipadas.");
+  if (cabecera.estado !== "abierta" || cabecera.liquidada_at) {
+    throw noAsociable("La preliquidación ya se liquidó: las vísceras anticipadas solo se asocian o se quitan antes.");
+  }
+}
+
+/**
+ * Asocia una recepción de solo vísceras (Aprobada, de res, sin preliquidación) a una preliquidación de res
+ * abierta y sin liquidar. Si la preliquidación se liquidó mientras tanto, deshace la asociación (el servicio
+ * ya se congeló sin ella).
+ */
+export async function vincularViscerasAnticipada(id, recepcionId) {
+  exigirAsociable(await leerCabecera(id));
+  const { data, error } = await supabase
+    .from(T_RECEPCIONES)
+    .update({ preliquidacion_id: id })
+    .eq("id", recepcionId)
+    .eq("solo_visceras", true)
+    .eq("especie", "res")
+    .eq("estado", ESTADOS.APROBADO)
+    .is("preliquidacion_id", null)
+    .select("id");
+  if (error) throw new Error(`Error al asociar las vísceras anticipadas: ${error.message}`);
+  if (!data?.length) {
+    throw noAsociable("La recepción no es de solo vísceras cerrada y pendiente (o ya está en otra preliquidación).");
+  }
+  const despues = await leerCabecera(id);
+  if (despues.estado !== "abierta" || despues.liquidada_at) {
+    await supabase.from(T_RECEPCIONES).update({ preliquidacion_id: null }).eq("id", recepcionId).eq("preliquidacion_id", id);
+    exigirAsociable(despues);
+  }
+  return { resultado: "visceras_anticipadas", preliquidacion_id: Number(id), recepcion_id: Number(recepcionId) };
+}
+
+/**
+ * Quita una recepción de solo vísceras de la preliquidación (antes de liquidar). De una anulada también: si la
+ * liberación posterior a la anulación falló, la recepción no queda atrapada.
+ */
+export async function desvincularViscerasAnticipada(id, recepcionId) {
+  const cabecera = await leerCabecera(id);
+  if (cabecera.estado !== "anulada") exigirAsociable(cabecera);
+  const { data, error } = await supabase
+    .from(T_RECEPCIONES)
+    .update({ preliquidacion_id: null })
+    .eq("id", recepcionId)
+    .eq("preliquidacion_id", id)
+    .eq("solo_visceras", true)
+    .select("id");
+  if (error) throw new Error(`Error al quitar las vísceras anticipadas: ${error.message}`);
+  if (!data?.length) throw resultadoAError({ resultado: "no_vinculada" });
+  return { resultado: "desvinculada", preliquidacion_id: Number(id), recepcion_id: Number(recepcionId) };
+}
+
+/** Suelta las vísceras anticipadas de una preliquidación anulada: quedan pendientes para otra. Nunca lanza. */
+export async function liberarViscerasAnticipadas(id, { log = console } = {}) {
+  try {
+    const { error } = await supabase
+      .from(T_RECEPCIONES)
+      .update({ preliquidacion_id: null })
+      .eq("preliquidacion_id", id)
+      .eq("solo_visceras", true);
+    if (error) throw new Error(error.message);
+  } catch (e) {
+    log.error?.(`Preliquidación ${id}: no se pudieron liberar las vísceras anticipadas (${e?.message}).`);
+  }
+}
+
+/**
+ * Barrido al crear una preliquidación de res: asocia las recepciones de solo vísceras cerradas en los últimos
+ * `DIAS_VISCERAS_ANTICIPADAS` días que siguen sin preliquidación. Nunca lanza: crear no falla por esto.
+ * @returns {Promise<number[]>} ids de las recepciones asociadas
+ */
+export async function vincularViscerasPendientes(id, { ahora = new Date(), log = console } = {}) {
+  try {
+    const desde = diaBogota(new Date(new Date(ahora).getTime() - DIAS_VISCERAS_ANTICIPADAS * 24 * MS_HORA));
+    const { data, error } = await supabase
+      .from(T_RECEPCIONES)
+      .select("id")
+      .eq("especie", "res")
+      .eq("estado", ESTADOS.APROBADO)
+      .eq("solo_visceras", true)
+      .is("preliquidacion_id", null)
+      .gte("fecha_ingreso", desde)
+      .order("id");
+    if (error) throw new Error(error.message);
+    const asociadas = [];
+    for (const { id: recepcionId } of data || []) {
+      try {
+        await vincularViscerasAnticipada(id, recepcionId);
+        asociadas.push(recepcionId);
+      } catch (e) {
+        log.error?.(`Preliquidación ${id}: no se asoció la recepción de vísceras ${recepcionId} (${e?.message}).`);
+      }
+    }
+    return asociadas;
+  } catch (e) {
+    log.error?.(`Preliquidación ${id}: barrido de vísceras anticipadas falló (${e?.message}).`);
+    return [];
+  }
 }
 
 const CAMPOS_ANTES_DE_CONGELAR = ["animales", "animal_en_pie", "servicio_por_animal", "tercero_id"];
@@ -724,7 +867,10 @@ export async function leerPendientesDeVincular(cabecera, { limite = MAX_BARRIDO,
   if (desde) consulta = consulta.gte("recibido_at", new Date(desde).toISOString());
   const { data, error } = await consulta.order("fecha_ingreso").order("recibido_at").order("id").limit(limite);
   if (error) throw new Error(`Error al leer las recepciones pendientes: ${error.message}`);
-  return (data || []).filter((r) => enVentana({ ingreso: r.fecha_ingreso, ventanaFin: cabecera.ventana_fin }));
+  // Las de solo vísceras no ocupan sede: las asocia `vincularViscerasPendientes`.
+  return (data || []).filter(
+    (r) => !r.solo_visceras && enVentana({ ingreso: r.fecha_ingreso, ventanaFin: cabecera.ventana_fin }),
+  );
 }
 
 /**
@@ -842,7 +988,7 @@ export async function leerPendientesAlCrear(cabecera, { limite = MAX_BARRIDO, ah
     .order("id")
     .limit(limite);
   if (error) throw new Error(`Error al leer las recepciones pendientes: ${error.message}`);
-  return data || [];
+  return (data || []).filter((r) => !r.solo_visceras);
 }
 
 /**
@@ -987,13 +1133,14 @@ function estadoCosteoSede(fila, cabecera) {
 /** Todo lo que el cálculo necesita de la preliquidación, leído una sola vez. */
 async function leerContexto(id) {
   const cabecera = await leerCabecera(id);
-  const [gastos, saldos, sedes, retomas] = await Promise.all([
+  const [gastos, saldos, sedes, retomas, viscerasAnticipadas] = await Promise.all([
     leerLista(T_GASTOS, { preliquidacion_id: id }, { orden: "orden" }),
     leerLista(T_SALDOS, { destino_preliquidacion_id: id, estado: "pendiente" }),
     leerSedesConRecepcion(id),
     cabecera.especie === "cerdo" ? leerLista(T_RETOMAS, { preliquidacion_id: id }) : Promise.resolve([]),
+    cabecera.especie === "res" ? leerViscerasAnticipadas(id) : Promise.resolve([]),
   ]);
-  return { cabecera, gastos, saldos, sedes, retomas };
+  return { cabecera, gastos, saldos, sedes, retomas, viscerasAnticipadas };
 }
 
 /**
@@ -1046,7 +1193,15 @@ async function leerRenglones(recepcionIds) {
  *   `porSede` va vacío cuando hay un bloqueo de cabecera (`servicio_cero`). `detalle` guarda el
  *   costeo final (`calcularCosteo`) de cada sede: sus renglones son los que se congelan.
  */
-async function calcular({ cabecera, gastos, saldos, sedes: sedesTodas, retomas, items: itemsLeidos }) {
+async function calcular({
+  cabecera,
+  gastos,
+  saldos,
+  sedes: sedesTodas,
+  retomas,
+  items: itemsLeidos,
+  viscerasAnticipadas = [],
+}) {
   const gasto = gastoDeCabecera({ cabecera, gastos, saldos });
 
   const resumen = {
@@ -1099,13 +1254,18 @@ async function calcular({ cabecera, gastos, saldos, sedes: sedesTodas, retomas, 
     };
   });
 
+  // Las vísceras anticipadas (recepciones de solo vísceras, sin sede) suman a la utilidad total.
+  const anticipadasCent = viscerasAnticipadas.reduce((acc, r) => acc + valorVicerasSede(r, "res"), 0n);
+  if (anticipadasCent !== 0n) resumen.visceras_anticipadas = centavosATexto(anticipadasCent);
+
   // Res: la utilidad total / 2 se reparte por participación en la compra (ver ESPECIES_SERVICIO_GLOBAL).
   // Límite conocido: el servicio de una sede depende de las demás; una sede ya congelada no se recostea
   // si después cambia otra (p. ej. una bloqueada que se libera). El flujo normal liquida todas juntas al corte.
   let servicioPorSede = null;
   let bloqueoGlobal = null;
   if (ESPECIES_SERVICIO_GLOBAL.has(cabecera.especie) && entradas.length > 0) {
-    const utilidadTotalCent = entradas.reduce((acc, e) => acc + utilidadDeSede(e.costeo).utilidadCent, 0n);
+    const utilidadTotalCent =
+      entradas.reduce((acc, e) => acc + utilidadDeSede(e.costeo).utilidadCent, 0n) + anticipadasCent;
     servicioPorSede = servicioCompraGlobal(
       entradas.map(({ sede }) => ({
         sedeId: sede.id,
@@ -1375,7 +1535,13 @@ export async function obtener(id) {
   // `siesa_activo` permite al panel ocultar "Enviar" cuando SIESA está apagado (M5).
   const corteAutomatico = cabecera.fecha_primer_ingreso ? corteDePreliquidacion({ fecha_primer_ingreso: cabecera.fecha_primer_ingreso }) : null;
   const corte = corteDePreliquidacion(cabecera);
-  const respuesta = { ...cabecera, corte_manual: cabecera.corte_manual ?? null, corte: corte ? corte.toISOString() : null, corte_automatico: corteAutomatico ? corteAutomatico.toISOString() : null, gastos, saldos, sedes, totales_sedes: totalesSedes(sedes, cabecera.especie), calculo, siesa_activo: siesaActivo() };
+  const viscerasAnticipadas = (contexto.viscerasAnticipadas ?? []).map((r) => ({
+    recepcion_id: r.id,
+    sede_id: r.sede_id,
+    fecha_ingreso: r.fecha_ingreso,
+    valor_viceras: centavosATexto(valorVicerasSede(r, "res")),
+  }));
+  const respuesta = { ...cabecera, corte_manual: cabecera.corte_manual ?? null, corte: corte ? corte.toISOString() : null, corte_automatico: corteAutomatico ? corteAutomatico.toISOString() : null, gastos, saldos, sedes, visceras_anticipadas: viscerasAnticipadas, totales_sedes: totalesSedes(sedes, cabecera.especie), calculo, siesa_activo: siesaActivo() };
   if (calculoError) respuesta.calculo_error = calculoError;
   return respuesta;
 }

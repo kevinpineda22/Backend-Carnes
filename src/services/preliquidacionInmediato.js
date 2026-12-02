@@ -148,6 +148,8 @@ export async function alFinalizar(recepcion, opciones = {}, dependencias = {}) {
   try {
     if (deps.motivoApagado()) return null;
     if (!ESPECIES.includes(recepcion?.especie)) return null;
+    // Solo vísceras (sql/049): no ocupa sede; la asocia el barrido al crear la preliquidación del taller.
+    if (recepcion?.solo_visceras) return null;
 
     // Tiempo que queda de la función para un envío o un despacho (null = ya no alcanza).
     const restante = () =>

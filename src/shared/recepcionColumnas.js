@@ -17,6 +17,8 @@ export const COLUMNAS_RECEPCION = [
   "sede_id",
   "fecha_ingreso",
   "novillos",
+  // sql/049: recepción de res con solo vísceras (anticipadas al taller).
+  "solo_visceras",
   "estado",
   "recibido_por",
   "recibido_at",

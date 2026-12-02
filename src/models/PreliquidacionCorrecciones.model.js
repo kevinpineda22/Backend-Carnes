@@ -1,7 +1,7 @@
 import { supabase } from "../config/supabase.js";
 import { transicionSede } from "../shared/preliquidacionEstados.js";
 import { decidirAnulacionPreliquidacion, decidirAnulacionEnviada } from "../shared/preliquidacionAnulacion.js";
-import { conReintentoVersion, resultadoAError } from "./Preliquidacion.model.js";
+import { conReintentoVersion, liberarViscerasAnticipadas, resultadoAError } from "./Preliquidacion.model.js";
 
 /**
  * Correcciones de una sede de preliquidación ya enviada a SIESA (REQ-F2/F3).
@@ -203,6 +203,7 @@ export async function anularPreliquidacion(id, { por = null, motivo = null } = {
   });
 
   if (respuesta?.resultado !== "ok") throw resultadoAError(respuesta);
+  await liberarViscerasAnticipadas(id, { log });
   log.info?.(`Preliquidación ${id}: anulada por ${por ?? "—"} (${texto}).`);
   return respuesta;
 }
@@ -249,6 +250,7 @@ export async function anularPreliquidacionEnviada(id, { por = null, motivo = nul
   });
 
   if (respuesta?.resultado !== "ok") throw resultadoAError(respuesta);
+  await liberarViscerasAnticipadas(id, { log });
   log.info?.(`Preliquidación ${id}: anulada tras enviarse a SIESA por ${por ?? "—"} (${texto}); ${respuesta.sedes_liberadas ?? 0} sede(s) liberadas.`);
   return respuesta;
 }

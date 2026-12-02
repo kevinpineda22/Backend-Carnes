@@ -267,6 +267,8 @@ const abrirRecepcionSchema = z.object({
 
 const guardarBorradorSchema = z.object({
   novillos: z.coerce.number().nonnegative().optional(),
+  // Res: llegaron solo las vísceras; el taller (cortes) llega en otra entrega.
+  solo_visceras: z.boolean({ invalid_type_error: "Solo vísceras debe ser verdadero o falso." }).optional(),
   observaciones: z.string().trim().max(2000).nullable().optional(),
   items: z
     .array(

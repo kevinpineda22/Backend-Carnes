@@ -188,7 +188,7 @@ export function notasDocumento(nota, detalle, referencia) {
  * de la preliquidación y la especie: "PRELIQUIDACION #21 RES - RECEPCION #234 Copacabana Principal".
  */
 export function detalleNotas(recepcion, sede, preliquidacionId = null) {
-  const deRecepcion = `RECEPCION #${recepcion?.id} ${sede?.nombre ?? ""}`.trim();
+  const deRecepcion = `${recepcion?.solo_visceras ? "VISCERAS ANTICIPADAS - " : ""}RECEPCION #${recepcion?.id} ${sede?.nombre ?? ""}`.trim();
   if (preliquidacionId == null || preliquidacionId === "") return deRecepcion;
   const especie = String(recepcion?.especie ?? "").trim().toUpperCase();
   return [`PRELIQUIDACION #${preliquidacionId}${especie ? ` ${especie}` : ""}`, deRecepcion].join(" - ");

@@ -158,6 +158,20 @@ export async function guardarGastos(req, res, next) {
 }
 
 /**
+ * DELETE /api/preliquidaciones/:id/visceras-anticipadas/:recepcionId
+ * Quita una recepción de solo vísceras de la preliquidación (solo antes de liquidar).
+ */
+export async function desvincularViscerasAnticipada(req, res, next) {
+  try {
+    const recepcionId = Number(req.params.recepcionId);
+    if (!Number.isInteger(recepcionId) || recepcionId <= 0) throw createError(400, "Recepción inválida.");
+    res.json({ ok: true, data: await PreliquidacionModel.desvincularViscerasAnticipada(req.idPreliquidacion, recepcionId) });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
  * POST /api/preliquidaciones/:id/recepciones — Body: { recepcion_ids: [...], permitir_anterior?: boolean }
  *
  * `permitir_anterior` deja entrar a una preliquidación ya liquidada una recepción con ingreso hasta 2 días

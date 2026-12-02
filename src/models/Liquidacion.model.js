@@ -830,7 +830,7 @@ export async function vincular(id, recepcionIds = []) {
 
   const { data: candidatas, error } = await supabase
     .from(TABLE_RECEPCIONES)
-    .select("id, especie, estado, liquidacion_id, sede:carnes_sedes ( nombre )")
+    .select("id, especie, estado, liquidacion_id, solo_visceras, sede:carnes_sedes ( nombre )")
     .in("id", recepcionIds);
   if (error) throw new Error(`Error al leer las recepciones: ${error.message}`);
 
@@ -851,6 +851,9 @@ export async function vincular(id, recepcionIds = []) {
     const nombre = r.sede?.nombre || `#${r.id}`;
     if (enPreliquidacion.has(String(r.id))) {
       problemas.push(`${nombre}: ya está en la preliquidación #${enPreliquidacion.get(String(r.id))}.`);
+    }
+    if (r.solo_visceras) {
+      problemas.push(`${nombre}: es de solo vísceras (ya están en SIESA); se suma en la preliquidación de res.`);
     }
     if (r.especie !== liquidacion.especie) {
       problemas.push(
