@@ -372,3 +372,32 @@ export async function quitarViscerasAnticipadas(req, res, next) {
     next(error);
   }
 }
+
+/** GET /api/recepciones/:id/visceras-anticipadas/admin — como la anterior, de cualquier fecha, más `libre` y `siesa_taller`. */
+export async function viscerasAnticipadasAdmin(req, res, next) {
+  try {
+    res.json({ ok: true, data: await RecepcionModel.viscerasAnticipadasDeTallerAdmin(req.params.id) });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /api/recepciones/:id/visceras-anticipadas/admin — Body `{ recepcion_id }`: taller cerrado y libre. */
+export async function asociarViscerasAnticipadasAdmin(req, res, next) {
+  try {
+    res.json({ ok: true, data: await RecepcionModel.asociarViscerasATallerLibre(req.params.id, req.body.recepcion_id) });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** DELETE /api/recepciones/:id/visceras-anticipadas/:soloId/admin */
+export async function quitarViscerasAnticipadasAdmin(req, res, next) {
+  try {
+    const soloId = Number(req.params.soloId);
+    if (!Number.isInteger(soloId) || soloId <= 0) throw createError(400, "Recepción inválida.");
+    res.json({ ok: true, data: await RecepcionModel.quitarViscerasATallerLibre(req.params.id, soloId) });
+  } catch (error) {
+    next(error);
+  }
+}

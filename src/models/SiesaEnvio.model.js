@@ -4536,3 +4536,22 @@ export async function evaluarSiesaProveedor(recepcion, envios) {
     decisionNotaCredito: manual,
   };
 }
+
+/**
+ * Estado del CEI de vísceras de una recepción que SIGUE contando en SIESA: vigente (`enviando`, `ok`, `sin_confirmar`)
+ * o `duplicado`. `null` si nunca existió o ya se anuló (`anulado`). Lo usa la asociación del admin de vísceras
+ * anticipadas a un taller ya cerrado: con uno así las vísceras entrarían dos veces.
+ */
+export async function estadoCeiViscerasEnSiesa(recepcionId) {
+  const { data, error } = await supabase
+    .from(TABLA)
+    .select("estado")
+    .eq("recepcion_id", recepcionId)
+    .eq("tipo", TIPO_VISCERAS_RECEPCION)
+    .in("estado", [...VIGENTES, "duplicado"])
+    .order("enviado_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) fallarSiFaltaMigracion(error, "Error al leer el envío", MIGRACIONES);
+  return data?.estado ?? null;
+}

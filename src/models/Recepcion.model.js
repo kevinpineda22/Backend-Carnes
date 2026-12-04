@@ -1362,11 +1362,12 @@ async function tieneViscerasAsociadas(tallerId) {
 /**
  * Vísceras anticipadas de un taller: las ya asociadas y las pendientes de su sede (solo vísceras cerradas, sin
  * taller ni preliquidación, de los últimos `DIAS_VISCERAS_PENDIENTES` días), cada una con sus vísceras > 0.
+ * `desde` (YYYY-MM-DD) reemplaza el límite de días: lo usa el admin para ver pendientes de cualquier fecha.
  */
-export async function viscerasAnticipadasDeTaller(tallerId) {
+export async function viscerasAnticipadasDeTaller(tallerId, { desde: desdeFecha } = {}) {
   const taller = await obtener(tallerId);
   if (taller.especie !== "res" || taller.solo_visceras) return { pendientes: [], asociadas: [] };
-  const desde = hoyBogota(new Date(Date.now() - DIAS_VISCERAS_PENDIENTES * 24 * 60 * 60 * 1000));
+  const desde = desdeFecha ?? hoyBogota(new Date(Date.now() - DIAS_VISCERAS_PENDIENTES * 24 * 60 * 60 * 1000));
   const [asociadas, pendientes] = await Promise.all([
     supabase.from(TABLE).select(CAMPOS_ANTICIPADA).eq("taller_recepcion_id", taller.id).order("id"),
     supabase
@@ -1567,4 +1568,197 @@ export async function quitarViscerasAnticipadas(tallerId, soloId) {
   // Las vísceras calculadas del taller vuelven a salir de sus novillos (las digitadas, el recibidor las carga).
   await guardarBorrador(taller.id, { items: [] });
   return { recepcion: await obtener(taller.id), ...(await viscerasAnticipadasDeTaller(taller.id)) };
+}
+
+// ─── Asociación del ADMIN a un taller ya cerrado y libre ───────────────────
+//
+// Caso: se anuló la preliquidación de un taller de res (queda Aprobado, sin preliquidación) y la sede mandó después
+// una recepción de solo vísceras que REEMPLAZA a las vísceras del taller. El recibidor ya no puede asociarla (el
+// taller no está en Borrador), así que lo hace el admin con las mismas escrituras (`asociarYAnularViscerasDelTaller`).
+// Se exige que el taller esté libre (Aprobado, sin preliquidación ni liquidación): con la preliquidación ya calculada
+// o enviada, cambiar sus vísceras la dejaría inconsistente con SIESA. Y que el CEI de vísceras PROPIO del taller no
+// siga vigente en SIESA: si lo siguiera, el taller dejaría de mandarlo (`tieneViscerasAnticipadas`) pero el documento
+// viejo seguiría ahí y las vísceras entrarían dos veces.
+
+/**
+ * Cuánto más VIEJA puede ser la recepción de solo vísceras respecto del taller (días). Lo normal de una anticipada es
+ * llegar antes; más de este margen ya no es "las vísceras de este taller", y es el mismo margen que ve el recibidor.
+ * Más NUEVA no tiene tope: es justo el caso (el taller cerró el 02/12 y las vísceras reemplazo llegaron el 04/12).
+ */
+export const DIAS_VISCERAS_ADMIN_ATRAS = DIAS_VISCERAS_PENDIENTES;
+
+const tallerNoLibre = (mensaje) => createError(409, mensaje, "taller_no_libre");
+
+function sumarDias(fecha, dias) {
+  const d = new Date(`${String(fecha).slice(0, 10)}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + dias);
+  return d.toISOString().slice(0, 10);
+}
+
+/** Por qué este taller NO admite la asociación del admin; `null` si está libre. */
+async function motivoTallerNoLibre(taller) {
+  if (taller.especie !== "res" || taller.solo_visceras) {
+    return "Solo un taller de res (que no sea de solo vísceras) recibe vísceras anticipadas.";
+  }
+  if (taller.estado !== ESTADOS.APROBADO) {
+    return `El taller está en estado ${taller.estado}: solo se asocian vísceras a un taller cerrado (Aprobado) y libre.`;
+  }
+  if (taller.liquidacion_id) {
+    return `El taller ya está en la liquidación #${taller.liquidacion_id}: no se le pueden cambiar las vísceras.`;
+  }
+  const preliquidacionId = await preliquidacionIdDeRecepcion(taller.id);
+  if (preliquidacionId) {
+    return `El taller está vinculado a la preliquidación #${preliquidacionId}: anule esa preliquidación antes de asociarle vísceras.`;
+  }
+  return null;
+}
+
+/**
+ * Lo que el admin ve de un taller de res: las vísceras ya asociadas y las pendientes de su sede (de cualquier fecha,
+ * hasta `DIAS_VISCERAS_ADMIN_ATRAS` días antes del taller), si el taller está libre (`libre`, y si no, `motivo_no_libre`)
+ * y el estado del CEI de vísceras PROPIO del taller en SIESA (`siesa_taller`: si no es `null`, hay que anularlo allá
+ * antes de asociar).
+ */
+export async function viscerasAnticipadasDeTallerAdmin(tallerId) {
+  const taller = await obtener(tallerId);
+  const desde = sumarDias(taller.fecha_ingreso, -DIAS_VISCERAS_ADMIN_ATRAS);
+  const base = await viscerasAnticipadasDeTaller(taller.id, { desde });
+  const motivo = await motivoTallerNoLibre(taller);
+  const siesaTaller =
+    taller.especie === "res" && !taller.solo_visceras
+      ? await SiesaEnvioModel.estadoCeiViscerasEnSiesa(taller.id).catch(() => null)
+      : null;
+  return { ...base, libre: motivo === null, motivo_no_libre: motivo, siesa_taller: siesaTaller };
+}
+
+/** 409 si el CEI de vísceras propio del taller sigue contando en SIESA (las vísceras entrarían dos veces). */
+async function exigirTallerSinCeiPropio(taller) {
+  const ceiTaller = await SiesaEnvioModel.estadoCeiViscerasEnSiesa(taller.id);
+  if (ceiTaller) {
+    throw createError(
+      409,
+      `El taller #${taller.id} tiene su propio documento de vísceras en SIESA (estado ${ceiTaller}): las vísceras entrarían dos veces. ` +
+        "Anúlelo primero en SIESA y regístrelo (anular el documento de vísceras de la recepción) antes de asociar.",
+      "visceras_taller_en_siesa",
+    );
+  }
+}
+
+/** Renglones de víscera del taller con su cantidad actual, para devolverlos si la asociación se revierte. */
+async function leerViscerasDelTaller(tallerId) {
+  const { data, error } = await supabase.from(TABLE_ITEMS).select("id, cantidad").eq("recepcion_id", tallerId).eq("tipo", "vicera");
+  if (error) throw new Error(`Error al leer las vísceras del taller: ${error.message}`);
+  return (data || []).map((r) => ({ id: r.id, cantidad: r.cantidad }));
+}
+
+/**
+ * Deshace una asociación del admin ya escrita (cambió el taller o su CEI mientras se escribía): suelta la de solo
+ * vísceras y devuelve a los renglones del taller la cantidad que tenían. Si algo falla lo dice, para corregirlo a mano.
+ */
+async function revertirAsociacionAdmin(taller, soloId, previas, motivo) {
+  const fallos = [];
+  const { error } = await supabase.from(TABLE).update({ taller_recepcion_id: null }).eq("id", soloId).eq("taller_recepcion_id", taller.id);
+  if (error) fallos.push(error.message);
+  for (const previa of previas) {
+    const { error: errorItem } = await supabase.from(TABLE_ITEMS).update({ cantidad: previa.cantidad }).eq("id", previa.id);
+    if (errorItem) fallos.push(errorItem.message);
+  }
+  if (fallos.length) {
+    throw new Error(
+      `No se pudo revertir la asociación de la recepción #${soloId} al taller #${taller.id} (${motivo?.message}); revíselo a mano: ${fallos.join("; ")}`,
+    );
+  }
+}
+
+/**
+ * El admin asocia una recepción de solo vísceras (misma sede, Aprobada, sin taller ni preliquidación) a un taller de
+ * res cerrado y libre; las vísceras del taller pasan a 0. 409 con el motivo si alguna regla no se cumple, incluida la
+ * del CEI de vísceras propio del taller vigente en SIESA. No exige que el CEI de la de solo vísceras esté `ok` (igual
+ * que la asociación automática): si no lo está, la respuesta trae `siesa_solo` y `aviso` para que el panel avise.
+ */
+export async function asociarViscerasATallerLibre(tallerId, soloId) {
+  const taller = await obtener(tallerId);
+  const motivo = await motivoTallerNoLibre(taller);
+  if (motivo) throw tallerNoLibre(motivo);
+
+  const { data: solo, error } = await supabase
+    .from(TABLE)
+    .select("id, especie, sede_id, estado, solo_visceras, taller_recepcion_id, preliquidacion_id, fecha_ingreso")
+    .eq("id", soloId)
+    .maybeSingle();
+  if (error) throw new Error(`Error al leer la recepción de solo vísceras: ${error.message}`);
+  if (!solo) throw createError(404, "Recepción de solo vísceras no encontrada.");
+  if (!solo.solo_visceras || solo.especie !== "res") {
+    throw createError(409, `La recepción #${solo.id} no es de solo vísceras de res.`);
+  }
+  if (String(solo.sede_id) !== String(taller.sede_id)) {
+    throw createError(409, `La recepción #${solo.id} es de otra sede: solo se asocian vísceras de la misma sede del taller.`);
+  }
+  if (solo.estado !== ESTADOS.APROBADO) {
+    throw createError(409, `La recepción #${solo.id} está en estado ${solo.estado}: debe estar cerrada (Aprobado).`);
+  }
+  if (solo.taller_recepcion_id) {
+    throw createError(409, `Las vísceras de la recepción #${solo.id} ya están asociadas al taller #${solo.taller_recepcion_id}.`);
+  }
+  if (solo.preliquidacion_id) {
+    throw createError(409, `La recepción #${solo.id} está en la preliquidación #${solo.preliquidacion_id}: suéltela antes de asociarla a un taller.`);
+  }
+  if (String(solo.fecha_ingreso).slice(0, 10) < sumarDias(taller.fecha_ingreso, -DIAS_VISCERAS_ADMIN_ATRAS)) {
+    throw createError(
+      409,
+      `La recepción #${solo.id} es de hace más de ${DIAS_VISCERAS_ADMIN_ATRAS} días antes del taller: no corresponde a este taller.`,
+    );
+  }
+
+  // Revisión previa (falla rápido y sin escribir). La que vale es la de después de escribir: entre esta lectura y la
+  // escritura un barrido pudo mandar el CEI propio del taller, o el taller pudo entrar a una preliquidación.
+  await exigirTallerSinCeiPropio(taller);
+
+  const previas = await leerViscerasDelTaller(taller.id);
+  await asociarYAnularViscerasDelTaller(taller, solo.id);
+  try {
+    await exigirTallerSinCeiPropio(taller);
+    const actual = await obtener(taller.id);
+    const motivoActual = await motivoTallerNoLibre(actual);
+    if (motivoActual) throw tallerNoLibre(motivoActual);
+  } catch (error) {
+    await revertirAsociacionAdmin(taller, solo.id, previas, error);
+    throw error;
+  }
+
+  const siesaSolo = await SiesaEnvioModel.estadoCeiVisceras(solo.id).catch(() => null);
+  return {
+    recepcion: await obtener(taller.id),
+    ...(await viscerasAnticipadasDeTallerAdmin(taller.id)),
+    siesa_solo: siesaSolo,
+    aviso:
+      siesaSolo === "ok"
+        ? null
+        : `Las vísceras de la recepción #${solo.id} no están confirmadas en SIESA (${siesaSolo ?? "sin envío"}): reenvíelas, o no entrarán.`,
+  };
+}
+
+/**
+ * El admin quita unas vísceras anticipadas de un taller cerrado y libre: la de solo vísceras vuelve a quedar pendiente.
+ * NO restaura las vísceras del taller: siguen en 0 (se perdió su cantidad original al asociar). Antes de usar el taller
+ * en una preliquidación hay que volver a cargarlas (editar novillos recalcula las de res por novillo; el resto, por renglón).
+ */
+export async function quitarViscerasATallerLibre(tallerId, soloId) {
+  const taller = await obtener(tallerId);
+  const motivo = await motivoTallerNoLibre(taller);
+  if (motivo) throw tallerNoLibre(motivo);
+  const { data, error } = await supabase
+    .from(TABLE)
+    .update({ taller_recepcion_id: null })
+    .eq("id", soloId)
+    .eq("taller_recepcion_id", taller.id)
+    .select("id");
+  if (error) throw new Error(`Error al quitar las vísceras: ${error.message}`);
+  if (!data?.length) throw createError(404, "Esas vísceras no están asociadas a este taller.");
+  return {
+    recepcion: await obtener(taller.id),
+    ...(await viscerasAnticipadasDeTallerAdmin(taller.id)),
+    aviso:
+      "Las vísceras propias del taller quedan en 0: vuelva a cargarlas (editar novillos o los renglones de vísceras) antes de incluirlo en una preliquidación.",
+  };
 }

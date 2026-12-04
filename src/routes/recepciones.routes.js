@@ -37,6 +37,20 @@ router.post(
   RecepcionesController.asociarViscerasAnticipadas,
 );
 router.delete("/:id/visceras-anticipadas/:soloId", RecepcionesController.quitarViscerasAnticipadas);
+// El ADMIN asocia o quita vísceras anticipadas en un taller YA CERRADO y libre (sin vínculo con un lote).
+// El recibidor solo puede hacerlo con el taller en Borrador (rutas de arriba).
+router.get("/:id/visceras-anticipadas/admin", requireAdminCarnes, RecepcionesController.viscerasAnticipadasAdmin);
+router.post(
+  "/:id/visceras-anticipadas/admin",
+  requireAdminCarnes,
+  validators.asociarViscerasAnticipadas,
+  RecepcionesController.asociarViscerasAnticipadasAdmin,
+);
+router.delete(
+  "/:id/visceras-anticipadas/:soloId/admin",
+  requireAdminCarnes,
+  RecepcionesController.quitarViscerasAnticipadasAdmin,
+);
 
 // Renglones fuera de plantilla — el "Otro / Agregar".
 router.post("/:id/items", validators.agregarAdicional, RecepcionesController.agregarAdicional);
