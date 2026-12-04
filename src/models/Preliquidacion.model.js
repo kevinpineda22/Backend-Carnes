@@ -1376,6 +1376,52 @@ async function detalleViscerasAnticipadas(tallerIds) {
 }
 
 /**
+ * Vísceras del PROPIO taller de una sede (res sin vísceras anticipadas asociadas): cada víscera con su valor y el
+ * subtotal, con la misma valoración que produce `valor_viceras` (`valorVicerasSede`: cantidad x costo base), así que
+ * el subtotal coincide con el de la sede. Solo lectura sobre renglones ya leídos: no consulta nada.
+ *
+ * `null` (nunca contradice `valor_viceras`) si: la sede no es de res o no tiene recepción; no hay renglones leídos;
+ * alguna fuente de anticipadas falló (`fuenteCalculo` indefinida); o la sede tiene anticipadas asociadas (entonces las
+ * del taller no cuentan y se detallan en `visceras_anticipadas`). Las dos fuentes de anticipadas deben coincidir: la
+ * del detalle (`detalleViscerasAnticipadas`) y la del cálculo de `valor_viceras` (`leerViscerasDeTalleres`); si una
+ * dice que hay y la otra que no, no se asegura el origen y también va `null`.
+ *
+ * @param {object} fuentes
+ * @param {object[]} fuentes.detalle anticipadas del detalle para esta sede
+ * @param {{items: object[]}|null|undefined} fuentes.calculo entrada de `leerViscerasDeTalleres` para esta sede; `undefined` = fuente no disponible
+ */
+function detalleViscerasTaller(sede, renglones, especie, { detalle, calculo }) {
+  if (especie !== "res" || sede.recepcion_id == null || !Array.isArray(renglones) || calculo === undefined) return null;
+  const hayEnDetalle = (detalle?.length ?? 0) > 0;
+  const hayEnCalculo = calculo !== null;
+  if (hayEnDetalle || hayEnCalculo) return null;
+  const visceras = renglones.filter((i) => String(i.recepcion_id) === String(sede.recepcion_id) && i.tipo === "vicera");
+  return {
+    recepcion_id: sede.recepcion_id,
+    fecha_ingreso: sede.recepcion?.fecha_ingreso ?? null,
+    items: visceras
+      .filter((i) => Number(i.cantidad) > 0)
+      .map((i) => ({
+        descripcion: i.descripcion ?? null,
+        cantidad: Number(i.cantidad),
+        unidad: i.unidad ?? null,
+        valor: centavosATexto(valorVicerasSede({ items: [i] }, "res")),
+      })),
+    valor: centavosATexto(valorVicerasSede({ items: visceras }, "res")),
+  };
+}
+
+/**
+ * Una sede congelada/enviada conserva su `valor_viceras` guardado: el detalle solo se muestra si lo reproduce
+ * (tolerancia de 1 peso); si no, `null` y la pantalla avisa que el detalle no está disponible.
+ */
+function conciliarConGuardado(detalle, valorGuardado) {
+  if (!detalle) return null;
+  if (valorGuardado == null) return null;
+  return Math.abs(Number(detalle.valor) - Number(valorGuardado)) <= 1 ? detalle : null;
+}
+
+/**
  * Recepciones de solo vísceras asociadas a estas recepciones de taller, con sus renglones de víscera.
  * @returns {Promise<Map<string, {recepcionIds: number[], items: object[]}>>} por id de la recepción del taller
  */
@@ -1533,6 +1579,28 @@ export async function hojaSede(preliquidacionId, sedeRowId) {
     costo_total: conCostos ? redondear(cortes.reduce((a, c) => a + c.costo_total, 0), 2) : null,
   };
 
+  const anticipadasSede =
+    cabecera.especie === "res" && fila.recepcion_id != null
+      ? ((await detalleViscerasAnticipadas([fila.recepcion_id])).get(String(fila.recepcion_id)) ?? [])
+      : [];
+  // Las vísceras del propio taller son solo informativas: un fallo al leerlas deja el detalle en null, nunca un 500.
+  let vicerasTaller = null;
+  if (cabecera.especie === "res" && fila.recepcion_id != null && anticipadasSede.length === 0) {
+    try {
+      const [renglonesViscera, deTalleres] = await Promise.all([
+        leerRenglones([fila.recepcion_id]),
+        leerViscerasDeTalleres([fila.recepcion_id]),
+      ]);
+      vicerasTaller = detalleViscerasTaller(fila, renglonesViscera, cabecera.especie, {
+        detalle: anticipadasSede,
+        calculo: deTalleres.get(String(fila.recepcion_id)) ?? null,
+      });
+      if (congelada) vicerasTaller = conciliarConGuardado(vicerasTaller, montos?.valor_viceras);
+    } catch (error) {
+      console.warn(`No se pudo leer el detalle de las vísceras del taller de la sede ${fila.id}: ${error?.message}`);
+    }
+  }
+
   return {
     preliquidacion_id: cabecera.id,
     sede_row_id: fila.id,
@@ -1553,8 +1621,8 @@ export async function hojaSede(preliquidacionId, sedeRowId) {
     totales,
     bloqueos,
     advertencias: costeo?.advertencias ?? [],
-    visceras_anticipadas:
-      cabecera.especie === "res" ? ((await detalleViscerasAnticipadas([fila.recepcion_id])).get(String(fila.recepcion_id)) ?? []) : [],
+    visceras_anticipadas: anticipadasSede,
+    visceras_taller: vicerasTaller,
   };
 }
 
@@ -1615,11 +1683,21 @@ export async function obtener(id) {
     contexto.cabecera.especie === "res"
       ? await detalleViscerasAnticipadas(contexto.sedes.map((s) => s.recepcion_id))
       : new Map();
-  const sedes = contexto.sedes.map((s) => ({
-    ...conUtilidadFinal(armarSede(s)),
-    visceras_anticipadas_de: anticipadasDeTaller.get(String(s.recepcion_id))?.recepcionIds ?? [],
-    visceras_anticipadas: detalleAnticipadas.get(String(s.recepcion_id)) ?? [],
-  }));
+  const sedes = contexto.sedes.map((s) => {
+    const sede = conUtilidadFinal(armarSede(s));
+    // Si el cálculo falló, la fuente de `valor_viceras` no está disponible: sin detalle propio.
+    let vicerasTaller = detalleViscerasTaller(s, items, contexto.cabecera.especie, {
+      detalle: detalleAnticipadas.get(String(s.recepcion_id)) ?? [],
+      calculo: calculoError ? undefined : (anticipadasDeTaller.get(String(s.recepcion_id)) ?? null),
+    });
+    if (sede.fuente_calculo === "congelado") vicerasTaller = conciliarConGuardado(vicerasTaller, sede.valor_viceras);
+    return {
+      ...sede,
+      visceras_anticipadas_de: anticipadasDeTaller.get(String(s.recepcion_id))?.recepcionIds ?? [],
+      visceras_anticipadas: detalleAnticipadas.get(String(s.recepcion_id)) ?? [],
+      visceras_taller: vicerasTaller,
+    };
+  });
   function armarSede(s) {
     const consolidado = consolidadoSede(s, items);
     const { congelada, guardadoDesactualizado } = estadoCosteoSede(s, contexto.cabecera);

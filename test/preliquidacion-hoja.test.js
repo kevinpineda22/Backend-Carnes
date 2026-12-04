@@ -14,6 +14,8 @@ let rpcs = [];
 let escrituras = [];
 let manejadores = {};
 let erroresTabla = {};
+let lecturasItems = 0;
+let itemsFallanDesde = Infinity;
 
 class Q {
   constructor(t) { this.t = t; this.f = []; }
@@ -27,6 +29,9 @@ class Q {
   maybeSingle() { return Promise.resolve({ data: this.filas()[0] ?? null, error: null }); }
   single() { return this.maybeSingle(); }
   then(res, rej) {
+    if (this.t === "carnes_recepcion_items" && ++lecturasItems >= itemsFallanDesde) {
+      return Promise.resolve({ data: null, error: { message: "lectura caída" } }).then(res, rej);
+    }
     if (erroresTabla[this.t]) return Promise.resolve({ data: null, error: { message: erroresTabla[this.t] } }).then(res, rej);
     return Promise.resolve({ data: this.filas(), error: null }).then(res, rej);
   }
@@ -118,7 +123,7 @@ beforeEach(() => {
       corte(4, 102, 1, { cantidad: "150", costo_base: "10000" }),
     ],
   };
-  rpcs = []; escrituras = []; erroresTabla = {};
+  rpcs = []; escrituras = []; erroresTabla = {}; lecturasItems = 0; itemsFallanDesde = Infinity;
   manejadores = {
     carnes_preliq_liquidar: rpcLiquidar,
     carnes_preliq_congelar_sede: rpcCongelar,
@@ -137,7 +142,7 @@ const CLAVES = [
   "preliquidacion_id", "sede_row_id", "sede_id", "sede_nombre", "recepcion_id", "especie", "estado", "congelada",
   "animales", "gasto_sede", "utilidad", "utilidad_final", "servicio_compra", "valor_viceras", "valor_retomas",
   "costo_teorico", "costo_real", "factor", "cortes", "totales", "bloqueos", "advertencias", "costeo_previo_obsoleto",
-  "visceras_anticipadas",
+  "visceras_anticipadas", "visceras_taller",
 ];
 
 test("hoja en vivo: tiene la forma acordada y no escribe nada", async () => {
@@ -590,4 +595,35 @@ test("hoja: un error de validación de datos sigue siendo 422 calculo_error y se
   } finally {
     consola.mock.restore();
   }
+});
+
+test("hoja (res): detalla las vísceras del propio taller y su subtotal es el valor_viceras de la hoja", async () => {
+  const h = await Modelo.hojaSede(1, 11);
+  assert.equal(h.visceras_taller.recepcion_id, 101);
+  assert.deepEqual(h.visceras_taller.items.map((i) => [i.descripcion, i.valor]), [["Hígado", "50000.00"]]);
+  assert.equal(h.visceras_taller.valor, "50000.00");
+  assert.equal(h.visceras_taller.valor, h.valor_viceras);
+});
+
+test("hoja (res): si falla la lectura de las vísceras del taller la hoja responde igual, con visceras_taller null", async () => {
+  // La 1.ª lectura de renglones es la del cálculo; la 2.ª es la del detalle de vísceras.
+  itemsFallanDesde = 2;
+  const avisos = [];
+  const original = console.warn;
+  console.warn = (...a) => avisos.push(a.join(" "));
+  try {
+    const h = await Modelo.hojaSede(1, 11);
+    assert.equal(h.visceras_taller, null);
+    assert.equal(h.cortes.length > 0, true);
+    assert.equal(h.valor_viceras, "50000.00");
+  } finally {
+    console.warn = original;
+  }
+  assert.equal(avisos.length, 1);
+});
+
+test("hoja (res): sede sin recepción no tiene detalle de vísceras del taller", async () => {
+  tablas.carnes_preliquidacion_sedes = [sede({ id: 11, recepcion_id: null, animales: 4, orden: 1, estado: "bloqueada", motivo_bloqueo: "sin_recepcion" })];
+  const h = await Modelo.hojaSede(1, 11);
+  assert.equal(h.visceras_taller, null);
 });

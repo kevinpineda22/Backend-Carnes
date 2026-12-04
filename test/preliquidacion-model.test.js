@@ -905,6 +905,92 @@ test("obtener (res): la sede suma las vísceras anticipadas asociadas a la recep
   assert.equal(r.calculo.visceras_anticipadas, undefined);
 });
 
+test("obtener (res): sede sin anticipadas detalla las vísceras de su propio taller, con subtotal igual a valor_viceras", async () => {
+  tablas.carnes_preliquidacion_sedes = [sede({ id: 11, recepcion_id: 101, animales: 4, orden: 1 })];
+  tablas.carnes_recepciones = [recepcion({ id: 101, preliquidacion_id: 1, fecha_ingreso: "2026-11-21" })];
+  tablas.carnes_recepcion_items = [
+    ...itemsCarne(101, 100),
+    { id: 1011, recepcion_id: 101, tipo: "vicera", cantidad: "7.2", unidad: "KL", costo_base: "5000", descripcion: "Higado", orden: 2 },
+    { id: 1012, recepcion_id: 101, tipo: "vicera", cantidad: "11", unidad: "KL", costo_base: "4000", descripcion: "Mondongo", orden: 3 },
+    { id: 1013, recepcion_id: 101, tipo: "vicera", cantidad: "0", unidad: "KL", costo_base: "4000", descripcion: "Callo", orden: 4 },
+  ];
+  const r = await Modelo.obtener(1);
+  const s11 = r.sedes.find((x) => x.id === 11);
+  assert.deepEqual(s11.visceras_anticipadas, []);
+  const t = s11.visceras_taller;
+  assert.equal(t.recepcion_id, 101);
+  assert.equal(t.fecha_ingreso, "2026-11-21");
+  assert.deepEqual(t.items.map((i) => [i.descripcion, i.cantidad, i.valor]), [["Higado", 7.2, "36000.00"], ["Mondongo", 11, "44000.00"]]);
+  assert.equal(t.valor, "80000.00");
+  assert.equal(t.valor, s11.valor_viceras);
+});
+
+test("obtener (res): con anticipadas asociadas no hay detalle del taller (sus vísceras no cuentan)", async () => {
+  tablas.carnes_preliquidacion_sedes = [sede({ id: 11, recepcion_id: 101, animales: 4, orden: 1 })];
+  tablas.carnes_recepciones = [
+    recepcion({ id: 101, preliquidacion_id: 1 }),
+    recepcion({ id: 150, solo_visceras: true, taller_recepcion_id: 101, novillos: "4", fecha_ingreso: "2026-11-21" }),
+  ];
+  tablas.carnes_recepcion_items = [
+    ...itemsCarne(101, 100),
+    { id: 1501, recepcion_id: 150, tipo: "vicera", cantidad: "12.4", costo_base: "5000", descripcion: "Mondongo", orden: 2 },
+  ];
+  const s11 = (await Modelo.obtener(1)).sedes.find((x) => x.id === 11);
+  assert.equal(s11.visceras_taller, null);
+  assert.equal(s11.visceras_anticipadas.length, 1);
+});
+
+const VISCERA_PROPIA = { id: 1011, recepcion_id: 101, tipo: "vicera", cantidad: "10", unidad: "KL", costo_base: "5000", descripcion: "Higado", orden: 2 };
+
+test("obtener (res): sede congelada solo expone visceras_taller si reproduce el valor_viceras guardado (1 peso de tolerancia)", async () => {
+  const congelada = (valor) => sede({ id: 11, recepcion_id: 101, animales: 4, estado: "enviada", gasto_sede: "640000.00", utilidad: "12345.67", servicio_compra: "6172.84", valor_viceras: valor, valor_retomas: "0.00" });
+  tablas.carnes_recepciones = [recepcion({ id: 101 })];
+  tablas.carnes_recepcion_items = [...itemsCarne(101, 100), VISCERA_PROPIA];
+
+  tablas.carnes_preliquidacion_sedes = [congelada("50000.00")];
+  let s = (await Modelo.obtener(1)).sedes[0];
+  assert.equal(s.fuente_calculo, "congelado");
+  assert.equal(s.visceras_taller.valor, "50000.00");
+
+  tablas.carnes_preliquidacion_sedes = [congelada("50000.80")];
+  s = (await Modelo.obtener(1)).sedes[0];
+  assert.equal(s.visceras_taller.valor, "50000.00");
+
+  // El guardado difiere de lo que hoy hay en los renglones: el detalle contradiría la plata guardada.
+  tablas.carnes_preliquidacion_sedes = [congelada("30000.00")];
+  s = (await Modelo.obtener(1)).sedes[0];
+  assert.equal(s.visceras_taller, null);
+
+  tablas.carnes_preliquidacion_sedes = [congelada(null)];
+  s = (await Modelo.obtener(1)).sedes[0];
+  assert.equal(s.visceras_taller, null);
+});
+
+test("obtener (res): sede bloqueada con anticipadas asociadas no tiene detalle propio aunque el cálculo no la costee", async () => {
+  tablas.carnes_preliquidacion_sedes = [sede({ id: 11, recepcion_id: 101, animales: 4, estado: "bloqueada", motivo_bloqueo: "costeo_invalido" })];
+  tablas.carnes_recepciones = [
+    recepcion({ id: 101 }),
+    recepcion({ id: 150, solo_visceras: true, taller_recepcion_id: 101, novillos: "4", fecha_ingreso: "2026-11-21" }),
+  ];
+  tablas.carnes_recepcion_items = [
+    ...itemsCarne(101, 100), VISCERA_PROPIA,
+    { id: 1501, recepcion_id: 150, tipo: "vicera", cantidad: "12.4", costo_base: "5000", descripcion: "Mondongo", orden: 2 },
+  ];
+  const s = (await Modelo.obtener(1)).sedes[0];
+  assert.equal(s.visceras_anticipadas.length, 1);
+  assert.equal(s.visceras_taller, null);
+});
+
+test("obtener (res): si el cálculo falla no se inventa detalle del taller", async () => {
+  tablas.carnes_preliquidaciones[0].animal_en_pie = "no-es-un-numero";
+  tablas.carnes_preliquidacion_sedes = [sede({ id: 11, recepcion_id: 101, animales: 4 })];
+  tablas.carnes_recepciones = [recepcion({ id: 101 })];
+  tablas.carnes_recepcion_items = [...itemsCarne(101, 100), VISCERA_PROPIA];
+  const r = await Modelo.obtener(1);
+  assert.ok(r.calculo_error);
+  assert.equal(r.sedes[0].visceras_taller, null);
+});
+
 test("obtener (cerdo): la utilidad usa las retomas repartidas por animales, no vísceras", async () => {
   tablas.carnes_preliquidaciones = [cabecera({ especie: "cerdo", animales: 10 })];
   tablas.carnes_preliquidacion_sedes = [
