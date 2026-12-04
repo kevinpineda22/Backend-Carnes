@@ -240,20 +240,28 @@ test("porCorregir: servicio_cero ya liquidada vuelve a vinculada y se costea en 
   assert.equal(llamadas.length, 1);
 });
 
-test("D-S9 mixta: utilidad negativa bloquea una sede, la otra se envía, el desborde no se toca", async () => {
+test("D-S9 mixta: utilidad negativa NO bloquea (se envía y avisa una vez); el desborde no se toca", async () => {
   tablas.carnes_preliquidaciones = [liquidada({ orden_version: 6, gasto_total_aplicado: "99999999.00" })];
   tablas.carnes_preliquidacion_sedes = [
     sede({ id: 11, recepcion_id: 101, animales: 10, orden: 1 }),
     sede({ id: 13, recepcion_id: 103, animales: 3, orden: 3, estado: "bloqueada", motivo_bloqueo: "excede_animales" }),
   ];
   tablas.carnes_recepciones.push(recepcion(103));
-  const r = await procesar();
+  const alertas = [];
+  const r = await procesar({ encolar: async (a) => alertas.push(a) });
   const c = rpcDe("carnes_preliq_congelar_sede");
   assert.equal(c.length, 1);
-  assert.equal(c[0].args.p_plan.hacia, "bloqueada");
-  assert.equal(c[0].args.p_plan.motivo_bloqueo, "utilidad_negativa");
-  assert.equal(llamadas.length, 0);
-  assert.equal(r.bloqueadas, 1);
+  assert.notEqual(c[0].args.p_plan.hacia, "bloqueada");
+  assert.equal(c[0].args.p_plan.motivo_bloqueo ?? null, null);
+  assert.equal(llamadas.length, 1);
+  assert.equal(r.bloqueadas, 0);
+  // Novedad (no bloqueo): una por la sede y una por el total, con clave estable (ocurrencia 0).
+  const avisos = alertas.filter((a) => a.evento === "utilidad_negativa_aviso");
+  assert.deepEqual(avisos.map((a) => [a.sedeId, a.ocurrencia, a.detalle.alcance]), [
+    [11, 0, "sede"],
+    [0, 0, "total de la preliquidación"],
+  ]);
+  assert.equal(alertas.some((a) => a.evento === "utilidad_negativa"), false);
 });
 
 test("D-S10 falla parcial: una sede con error no impide procesar la otra y queda pendiente", async () => {
@@ -307,7 +315,7 @@ test("preliquidación que no está abierta no se procesa", async () => {
 });
 
 test("porReevaluar: si el costeo sigue bloqueado no escribe y la sede se anota como reevaluada", async () => {
-  tablas.carnes_preliquidaciones = [liquidada({ orden_version: 6, gasto_total_aplicado: "99999999.00" })];
+  tablas.carnes_preliquidaciones = [liquidada({ orden_version: 6, gasto_total_aplicado: "-99999999.00" })];
   tablas.carnes_preliquidacion_sedes = [
     sede({ id: 11, recepcion_id: 101, animales: 10, orden: 1, estado: "bloqueada", motivo_bloqueo: "costeo_invalido" }),
   ];
@@ -521,7 +529,7 @@ test("D-S11 (OPEN-4): una sede corregida que quedó en lista_para_enviar NO se e
 
 test("JD S2: registrarProgreso real no corrompe `reevaluadas` y la siguiente preliquidación de la corrida puede reevaluar", async () => {
   const Corridas = await import(url("models/PreliquidacionCorrida.model.js"));
-  tablas.carnes_preliquidaciones = [liquidada({ orden_version: 6, gasto_total_aplicado: "99999999.00" })];
+  tablas.carnes_preliquidaciones = [liquidada({ orden_version: 6, gasto_total_aplicado: "-99999999.00" })];
   tablas.carnes_preliquidacion_sedes = [
     sede({ id: 11, recepcion_id: 101, animales: 10, orden: 1, estado: "bloqueada", motivo_bloqueo: "costeo_invalido" }),
   ];

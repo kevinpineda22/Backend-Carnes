@@ -38,7 +38,7 @@ const ordenPorRecepcion = (plan) => Object.fromEntries(plan.orden.map((o) => [o.
 
 const ABIERTA = {
   id: 10,
-  especie: "res",
+  especie: "cerdo",
   estado: "abierta",
   fecha_primer_ingreso: "2026-12-01",
   ventana_fin: "2026-12-03T04:59:59.999Z", // 2 días calendario Bogotá: 1 y 2 de diciembre
@@ -47,7 +47,7 @@ const ABIERTA = {
 
 test("elegirPreliquidacion: elige la abierta de la especie cuya ventana contiene el ingreso", () => {
   for (const fechaIngreso of ["2026-12-01", "2026-12-02"]) {
-    assert.deepEqual(elegirPreliquidacion({ abiertas: [ABIERTA], especie: "res", fechaIngreso }), {
+    assert.deepEqual(elegirPreliquidacion({ abiertas: [ABIERTA], especie: "cerdo", fechaIngreso }), {
       ok: true,
       preliquidacionId: 10,
     });
@@ -55,21 +55,21 @@ test("elegirPreliquidacion: elige la abierta de la especie cuya ventana contiene
 });
 
 test("elegirPreliquidacion B-S6: sin preliquidación abierta de la especie -> sin_preliquidacion", () => {
-  assert.deepEqual(elegirPreliquidacion({ abiertas: [], especie: "cerdo", fechaIngreso: "2026-12-01" }), {
+  assert.deepEqual(elegirPreliquidacion({ abiertas: [], especie: "res", fechaIngreso: "2026-12-01" }), {
     ok: false,
     motivo: "sin_preliquidacion",
   });
   // Una abierta de otra especie o cerrada/anulada no cuenta.
   const otras = [
-    { ...ABIERTA, especie: "res", estado: "cerrada" },
-    { ...ABIERTA, id: 11, especie: "res", estado: "anulada" },
-    { ...ABIERTA, id: 12, especie: "cerdo" },
+    { ...ABIERTA, especie: "cerdo", estado: "cerrada" },
+    { ...ABIERTA, id: 11, especie: "cerdo", estado: "anulada" },
+    { ...ABIERTA, id: 12, especie: "res" },
   ];
-  assert.equal(elegirPreliquidacion({ abiertas: otras, especie: "res", fechaIngreso: "2026-12-01" }).motivo, "sin_preliquidacion");
+  assert.equal(elegirPreliquidacion({ abiertas: otras, especie: "cerdo", fechaIngreso: "2026-12-01" }).motivo, "sin_preliquidacion");
 });
 
 test("elegirPreliquidacion: ingreso posterior al fin de ventana -> fuera_ventana", () => {
-  assert.deepEqual(elegirPreliquidacion({ abiertas: [ABIERTA], especie: "res", fechaIngreso: "2026-12-03" }), {
+  assert.deepEqual(elegirPreliquidacion({ abiertas: [ABIERTA], especie: "cerdo", fechaIngreso: "2026-12-03" }), {
     ok: false,
     motivo: "fuera_ventana",
   });
@@ -77,7 +77,7 @@ test("elegirPreliquidacion: ingreso posterior al fin de ventana -> fuera_ventana
 
 test("elegirPreliquidacion: sin primer ingreso (no iniciada) acepta cualquier ingreso", () => {
   const sinIniciar = { ...ABIERTA, id: 20, fecha_primer_ingreso: null, ventana_fin: null };
-  assert.deepEqual(elegirPreliquidacion({ abiertas: [sinIniciar], especie: "res", fechaIngreso: "2026-12-09" }), {
+  assert.deepEqual(elegirPreliquidacion({ abiertas: [sinIniciar], especie: "cerdo", fechaIngreso: "2026-12-09" }), {
     ok: true,
     preliquidacionId: 20,
   });
@@ -85,15 +85,15 @@ test("elegirPreliquidacion: sin primer ingreso (no iniciada) acepta cualquier in
 
 test("elegirPreliquidacion: prefiere la que contiene el ingreso sobre la no iniciada", () => {
   const sinIniciar = { ...ABIERTA, id: 20, fecha_primer_ingreso: null, ventana_fin: null };
-  const r = elegirPreliquidacion({ abiertas: [sinIniciar, ABIERTA], especie: "res", fechaIngreso: "2026-12-02" });
+  const r = elegirPreliquidacion({ abiertas: [sinIniciar, ABIERTA], especie: "cerdo", fechaIngreso: "2026-12-02" });
   assert.deepEqual(r, { ok: true, preliquidacionId: 10 });
 });
 
 test("elegirPreliquidacion: ingreso anterior al primer ingreso solo si aún no se liquidó", () => {
   const abierta = { ...ABIERTA };
-  assert.equal(elegirPreliquidacion({ abiertas: [abierta], especie: "res", fechaIngreso: "2026-11-30" }).ok, true);
+  assert.equal(elegirPreliquidacion({ abiertas: [abierta], especie: "cerdo", fechaIngreso: "2026-11-30" }).ok, true);
   const liquidada = { ...ABIERTA, liquidada_at: "2026-12-02T02:30:00.000Z" };
-  assert.deepEqual(elegirPreliquidacion({ abiertas: [liquidada], especie: "res", fechaIngreso: "2026-11-30" }), {
+  assert.deepEqual(elegirPreliquidacion({ abiertas: [liquidada], especie: "cerdo", fechaIngreso: "2026-11-30" }), {
     ok: false,
     motivo: "fuera_ventana",
   });

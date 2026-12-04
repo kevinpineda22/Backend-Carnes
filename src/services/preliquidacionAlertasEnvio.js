@@ -91,7 +91,7 @@ export async function armarContextoAlerta(ctx, { db, log = console } = {}) {
 
 /** Los avisos de recepción llevan `evento` en el contexto (lo pone `enviarAlerta`) y la recepción como ocurrencia. */
 function esAvisoDeRecepcion(ctx) {
-  return ["sin_preliquidacion", "fuera_ventana", "oficial_legacy"].includes(ctx.evento);
+  return ["sin_preliquidacion", "fuera_ventana", "oficial_legacy", "visceras_anticipadas_sin_siesa"].includes(ctx.evento);
 }
 
 /**

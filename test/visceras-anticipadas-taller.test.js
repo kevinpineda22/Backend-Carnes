@@ -94,3 +94,21 @@ test("un taller con vísceras asociadas no se puede marcar como solo vísceras",
   await Recepcion.asociarViscerasAnticipadas(300, 240);
   await assert.rejects(Recepcion.guardarBorrador(300, { solo_visceras: true, items: [] }), (e) => e.statusCode === 409);
 });
+
+test("las vísceras llevan su valor (cantidad x costo_base) y el subtotal del origen", async () => {
+  tablas.carnes_recepcion_items.find((i) => i.id === 3).costo_base = "5000";
+  tablas.carnes_recepcion_items.find((i) => i.id === 4).costo_base = "10000";
+  await Recepcion.asociarViscerasAnticipadas(300, 240);
+  const [a] = (await Recepcion.viscerasAnticipadasDeTaller(300)).asociadas;
+  assert.deepEqual(a.visceras.map((v) => [v.descripcion, v.valor]), [["Mondongo", "62000.00"], ["Higado", "72000.00"]]);
+  assert.equal(a.valor, "134000.00");
+});
+
+test("detalle del admin de un taller con vísceras asociadas: trae visceras_anticipadas (sin tocar sus datos)", async () => {
+  Object.assign(tablas.carnes_recepciones.find((x) => x.id === 240), { taller_recepcion_id: 300 });
+  const d = await Recepcion.obtenerDetalleAdmin(300);
+  assert.deepEqual(d.visceras_anticipadas.map((a) => [a.id, a.siesa]), [[240, "ok"]]);
+  assert.ok(tablas.carnes_recepcion_items.filter((i) => i.recepcion_id === 300).every((i) => Number(i.cantidad) > 0));
+  const sinAsociadas = await Recepcion.obtenerDetalleAdmin(241);
+  assert.equal("visceras_anticipadas" in sinAsociadas, false);
+});

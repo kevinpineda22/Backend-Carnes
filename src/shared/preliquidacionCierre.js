@@ -39,6 +39,20 @@ function bloqueoComun(cabecera) {
   return null;
 }
 
+import { vinculaHastaAgotar } from "./preliquidacionTiempo.js";
+
+/**
+ * Animales sin vincular. La cabecera no guarda `restantes`: salen de `animales` menos los de las sedes que consumen
+ * (todas menos un desborde sin liberar, igual que `planearVinculacion`). Un `restantes` explícito manda.
+ */
+export function restantesDe(cabecera, sedes = []) {
+  if (cabecera.restantes != null) return Number(cabecera.restantes);
+  const consumidas = sedes
+    .filter((s) => !(s.estado === "bloqueada" && s.motivo_bloqueo === "excede_animales" && !s.liberada_at))
+    .reduce((suma, s) => suma + Number(s.animales), 0);
+  return Number(cabecera.animales) - consumidas;
+}
+
 /**
  * ¿Se cierra sola la preliquidación? (D3 + I5)
  * @returns {{cerrar: boolean, motivo?: string, montoNoAsignado?: string}}
@@ -46,7 +60,10 @@ function bloqueoComun(cabecera) {
 export function decidirAutocierre({ cabecera, sedes }) {
   const comun = bloqueoComun(cabecera);
   if (comun) return { cerrar: false, motivo: comun };
-  if (Number(cabecera.restantes) !== 0) return { cerrar: false, motivo: "restantes" };
+  // Res calcula los restantes de sus sedes (ver `restantesDe`). Cerdo conserva lo de siempre: solo un `restantes`
+  // explícito en la cabecera (sin él, `NaN`, el auto-cierre no dispara).
+  const restantes = vinculaHastaAgotar(cabecera.especie) ? restantesDe(cabecera, sedes) : Number(cabecera.restantes);
+  if (restantes !== 0) return { cerrar: false, motivo: "restantes" };
   if (!sedes.length) return { cerrar: false, motivo: "sin_sedes" };
   if (sedes.some((s) => s.estado !== "enviada")) return { cerrar: false, motivo: "sedes_pendientes" };
   if (sedes.some((s) => s.requiere_correccion === true)) return { cerrar: false, motivo: "requiere_correccion" };

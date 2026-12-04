@@ -13,7 +13,8 @@ import { despacharAlertas, encolarAlerta, PRESUPUESTO_MINIMO_DESPACHO_MS } from 
  *
  * Vincula la recepción a su preliquidación y, si la preliquidación ya liquidó (o ya debe
  * liquidar: la primera sede después de las 21:30, D1), programa el envío de ESA sede con
- * `waitUntil` ANTES de que el controlador responda. Si no hay presupuesto de tiempo, o
+ * `waitUntil` ANTES de que el controlador responda. En res el corte solo retrasa la liquidación: ya liquidada, cada
+ * taller que se vincula (el corte no cierra el vínculo) se envía en el acto. Si no hay presupuesto de tiempo, o
  * `waitUntil` no está disponible, queda `diferido` y lo recoge el barrido horario.
  *
  * Nunca lanza ni retrasa la respuesta de `finalizar`: la recepción ya está cerrada y lo que

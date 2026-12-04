@@ -20,6 +20,9 @@
  *  - Con el corte nuevo, la ventana resultante debe seguir conteniendo a todas las
  *    recepciones ya vinculadas (si se restablece o se adelanta el corte y la ventana se
  *    acorta, una recepción ya vinculada quedaría fuera).
+ *
+ * Res: el corte manual mueve el instante de la liquidación, igual que en cerdo; no cierra el vínculo (vincula hasta
+ * agotar los animales) y no hay ventana (`VENTANA_FIN_SIN_LIMITE`), así que nunca deja sedes fuera.
  */
 
 import { corteDePreliquidacion, corteEfectivo, enVentana } from "./preliquidacionTiempo.js";
@@ -128,7 +131,7 @@ export function validarCorteManual({ corte, preliq, sedes = [], otras = [], ahor
     }
   }
 
-  const ventanaFin = ventanaConCorte(preliq.fecha_primer_ingreso, diasVentana, corteManual);
+  const ventanaFin = ventanaConCorte(preliq.fecha_primer_ingreso, diasVentana, corteManual, preliq.especie);
   const fuera = sedes
     .map((s) => ({ id: s.recepcionId ?? s.recepcion_id, fecha: s.fechaIngreso ?? s.recepcion?.fecha_ingreso ?? null }))
     .filter((s) => s.fecha && !enVentana({ ingreso: s.fecha, ventanaFin }));

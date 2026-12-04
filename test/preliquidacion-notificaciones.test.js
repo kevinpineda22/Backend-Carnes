@@ -80,6 +80,8 @@ const NUMEROS = {
   requiere_correccion: [],
   corrida_perdida: [],
   cerrada: ["1.250.000"],
+  visceras_anticipadas_sin_siesa: ["301"],
+  utilidad_negativa_aviso: ["40.000"],
 };
 
 const ENV = { CARNES_MAIL_PRELIQUIDACION: "ops@example.test, otro@example.test" };
@@ -96,9 +98,9 @@ function enviarTipo(tipo, ctx = CTX, extra = {}) {
   }).then((r) => ({ r, t, log }));
 }
 
-test("cada tipo de alerta de la cola tiene su correo (los 20: los 18 del diseño más visceras_error y visceras_agotadas)", () => {
+test("cada tipo de alerta de la cola tiene su correo (los 22: los 18 del diseño más visceras_error, visceras_agotadas, visceras_anticipadas_sin_siesa y utilidad_negativa_aviso)", () => {
   assert.deepEqual([...TIPOS_AVISO_PRELIQUIDACION].sort(), [...EVENTOS_ALERTA].sort());
-  assert.equal(TIPOS_AVISO_PRELIQUIDACION.length, 20);
+  assert.equal(TIPOS_AVISO_PRELIQUIDACION.length, 22);
   assert.deepEqual(Object.keys(NUMEROS).sort(), [...EVENTOS_ALERTA].sort());
 });
 
@@ -115,7 +117,7 @@ for (const tipo of EVENTOS_ALERTA) {
     const texto = html.replace(/<[^>]+>/g, " ");
     assert.match(texto, /res/i);
     assert.match(texto, /#7/);
-    if (!["sin_preliquidacion", "oficial_legacy", "fuera_ventana", "ventana_vencida", "corrida_perdida", "cerrada", "servicio_tardio"].includes(tipo)) {
+    if (!["sin_preliquidacion", "oficial_legacy", "fuera_ventana", "ventana_vencida", "corrida_perdida", "cerrada", "servicio_tardio", "visceras_anticipadas_sin_siesa"].includes(tipo)) {
       assert.match(texto, /Sede Centro/);
     }
     for (const numero of NUMEROS[tipo]) assert.ok(texto.includes(numero), `${tipo} debería mostrar ${numero}`);

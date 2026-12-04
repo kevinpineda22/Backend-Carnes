@@ -7,6 +7,11 @@
  * `animales`, `orden`, `fechaIngreso` (YYYY-MM-DD, Bogotá), `recibidoAt`
  * (instante de cierre; hace de "hora de ingreso", que la tabla no guarda),
  * `estado`, `motivoBloqueo`, `liberadaAt`.
+ *
+ * Res (ver `vinculaHastaAgotar`): ni el corte ni la ventana cierran el vínculo; la preliquidación recibe talleres
+ * hasta agotar sus animales. `elegirPreliquidacion` toma la abierta más antigua que aún tiene animales por
+ * vincular (`restantes > 0`); si todas están completas, la más antigua (el taller queda en desborde, como siempre).
+ * El corte de res solo decide cuándo se liquida.
  */
 
 import {
@@ -14,6 +19,8 @@ import {
   corteEfectivo,
   enVentana,
   finDiaBogota,
+  vinculaHastaAgotar,
+  VENTANA_FIN_SIN_LIMITE,
   ventanaFin as calcularVentanaFin,
 } from "./preliquidacionTiempo.js";
 
@@ -38,6 +45,8 @@ export function corteResultanteDelVinculo(preliq, fechaIngreso) {
  * ¿El corte de la preliquidación ya cerró el vínculo automático para este instante? El instante igual al
  * corte ya está cerrado: a partir de ahí la corrida programada liquida (`debeLiquidar`).
  *
+ * Res nunca está cerrada por el corte: vincula hasta agotar sus animales (`vinculaHastaAgotar`).
+ *
  * Con `fechaIngreso` se mide contra el corte que RESULTA del vínculo (`corteResultanteDelVinculo`): una
  * preliquidación sin iniciar, o que se adelantaría a un ingreso anterior, tendría el corte de esa fecha, y una
  * recepción cerrada después de él no entra. Sin `fechaIngreso` solo cuenta el corte actual, y una preliquidación
@@ -48,6 +57,7 @@ export function corteResultanteDelVinculo(preliq, fechaIngreso) {
  * @param {string|null} [fechaIngreso] YYYY-MM-DD (Bogotá) de la recepción que se vincularía
  */
 export function corteCerroElVinculo(preliq, instante, fechaIngreso = null) {
+  if (vinculaHastaAgotar(preliq?.especie)) return false;
   const corte = fechaIngreso ? corteResultanteDelVinculo(preliq, fechaIngreso) : corteDePreliquidacion(preliq);
   if (!corte) return false;
   return new Date(instante).getTime() >= corte.getTime();
@@ -72,6 +82,7 @@ export function corteCerroElVinculo(preliq, instante, fechaIngreso = null) {
 export function elegirPreliquidacion({ abiertas, especie, fechaIngreso, instante = null }) {
   const delaEspecie = abiertas.filter((p) => p.especie === especie && p.estado === "abierta");
   if (delaEspecie.length === 0) return { ok: false, motivo: "sin_preliquidacion" };
+  if (vinculaHastaAgotar(especie)) return elegirHastaAgotar({ delaEspecie, fechaIngreso });
 
   const candidatas = instante == null ? delaEspecie : delaEspecie.filter((p) => !corteCerroElVinculo(p, instante, fechaIngreso));
   if (candidatas.length === 0) return { ok: false, motivo: "corte_cerrado" };
@@ -93,6 +104,32 @@ export function elegirPreliquidacion({ abiertas, especie, fechaIngreso, instante
   return { ok: false, motivo: "fuera_ventana" };
 }
 
+const porInicio = (a, b) =>
+  a.fecha_primer_ingreso < b.fecha_primer_ingreso ? -1 : a.fecha_primer_ingreso > b.fecha_primer_ingreso ? 1 : a.id - b.id;
+
+/**
+ * Elección para las especies que vinculan hasta agotar los animales (res; sin corte ni ventana que cierren). Entre las
+ * abiertas que admiten la fecha de ingreso (una ya liquidada solo acepta un ingreso anterior dentro de
+ * `DIAS_ANTERIOR_MAX`; uno posterior entra siempre), elige la más antigua con animales por vincular. Una sin
+ * iniciar va después de las iniciadas. Con todas completas (`restantes` 0) se elige la más antigua: la recepción
+ * queda en desborde y se alerta, como con cualquier preliquidación llena. `restantes` ausente cuenta como "hay cupo".
+ */
+function elegirHastaAgotar({ delaEspecie, fechaIngreso }) {
+  const admiteFecha = (p) =>
+    !p.fecha_primer_ingreso ||
+    !p.liquidada_at ||
+    fechaIngreso >= p.fecha_primer_ingreso ||
+    esIngresoAnteriorPermitido({ fechaPrimerIngreso: p.fecha_primer_ingreso, fechaIngreso });
+  const candidatas = delaEspecie.filter(admiteFecha);
+  if (candidatas.length === 0) return { ok: false, motivo: "fuera_ventana" };
+
+  const iniciadas = candidatas.filter((p) => p.fecha_primer_ingreso).sort(porInicio);
+  const sinIniciar = candidatas.filter((p) => !p.fecha_primer_ingreso).sort((a, b) => a.id - b.id);
+  const conCupo = (p) => p.restantes == null || Number(p.restantes) > 0;
+  const elegida = [...iniciadas, ...sinIniciar].find(conCupo) ?? iniciadas[0] ?? sinIniciar[0];
+  return { ok: true, preliquidacionId: elegida.id };
+}
+
 // ─── planearVentana ────────────────────────────────────────────────────────
 
 /**
@@ -100,7 +137,8 @@ export function elegirPreliquidacion({ abiertas, especie, fechaIngreso, instante
  * corte. Así, correr el corte para esperar sedes tardías no deja la ventana cerrada antes que él.
  * @returns {Date}
  */
-export function ventanaConCorte(fechaPrimerIngreso, dias, corteManual) {
+export function ventanaConCorte(fechaPrimerIngreso, dias, corteManual, especie = null) {
+  if (vinculaHastaAgotar(especie)) return VENTANA_FIN_SIN_LIMITE;
   const porFecha = calcularVentanaFin(fechaPrimerIngreso, dias);
   if (!corteManual) return porFecha;
   const delCorte = finDiaBogota(corteManual);
@@ -125,7 +163,9 @@ export function esIngresoAnteriorPermitido({ fechaPrimerIngreso, fechaIngreso, d
 /**
  * Inicio y fin de ventana tras vincular una recepción: el primer ingreso los fija;
  * un ingreso más temprano los adelanta solo si todavía no se liquidó. Con `corteManual`
- * la ventana llega al menos hasta el fin del día de ese corte (`ventanaConCorte`).
+ * la ventana llega al menos hasta el fin del día de ese corte (`ventanaConCorte`). Res no tiene ventana
+ * (`VENTANA_FIN_SIN_LIMITE`) y siempre acepta, aun ya liquidada, un ingreso anterior dentro de `DIAS_ANTERIOR_MAX`
+ * (liquida con el primer taller, y un taller de un día previo puede cerrarse después).
  *
  * Con `permitirAnterior` (solo el vínculo manual del admin) una preliquidación YA liquidada acepta un
  * ingreso hasta `DIAS_ANTERIOR_MAX` días antes de su primer ingreso SIN moverlo: la fecha, el corte y la
@@ -139,17 +179,20 @@ export function planearVentana({
   dias = 2,
   corteManual = null,
   permitirAnterior = false,
+  especie = null,
 }) {
   const adelanta = !!fechaPrimerIngreso && !liquidadaAt && fechaIngreso < fechaPrimerIngreso;
   const inicia = !fechaPrimerIngreso;
   const inicio = inicia || adelanta ? fechaIngreso : fechaPrimerIngreso;
   const anterior =
-    permitirAnterior && !!liquidadaAt && esIngresoAnteriorPermitido({ fechaPrimerIngreso, fechaIngreso });
+    (permitirAnterior || vinculaHastaAgotar(especie)) &&
+    !!liquidadaAt &&
+    esIngresoAnteriorPermitido({ fechaPrimerIngreso, fechaIngreso });
   return {
     cambia: inicia || adelanta,
     anterior,
     fechaPrimerIngreso: inicio,
-    ventanaFin: ventanaConCorte(inicio, dias, corteManual),
+    ventanaFin: ventanaConCorte(inicio, dias, corteManual, especie),
   };
 }
 

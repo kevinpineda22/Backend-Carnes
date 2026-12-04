@@ -14,7 +14,7 @@ const AHORA = new Date("2026-11-26T15:00:00Z");
 
 const preliq = (extra = {}) => ({
   id: 1,
-  especie: "res",
+  especie: "cerdo",
   estado: "abierta",
   restantes: 4,
   ventana_fin: "2026-11-25T04:59:59.999Z",
@@ -100,13 +100,13 @@ test("filtra por especie al leer", async () => {
   let filtro = null;
   await escanearVentanas({
     ahora: AHORA,
-    especie: "cerdo",
+    especie: "res",
     leerAbiertas: async (f) => ((filtro = f), []),
     encolar: async () => ({ ok: true }),
     marcarAviso: async () => {},
     log: silencio,
   });
-  assert.deepEqual(filtro, { especie: "cerdo" });
+  assert.deepEqual(filtro, { especie: "res" });
 });
 
 // ─── Corridas perdidas (R7, A-S4 de la programación) ───────────────────────
@@ -116,7 +116,7 @@ const { revisarCorridasPerdidas } = await import("../src/models/PreliquidacionVi
 // Corte del 2026-11-23 = 2026-11-24T02:30Z. 61+ minutos después ya es "perdida" sin corrida ok.
 const TARDE = new Date("2026-11-24T03:45:00Z");
 const sinLiquidar = (extra = {}) => ({
-  id: 1, especie: "res", estado: "abierta", fecha_primer_ingreso: "2026-11-23", liquidada_at: null, ...extra,
+  id: 1, especie: "cerdo", estado: "abierta", fecha_primer_ingreso: "2026-11-23", liquidada_at: null, ...extra,
 });
 
 test("corrida perdida: pasó el corte + 60 min sin corrida ok -> encola corrida_perdida y la reporta", async () => {

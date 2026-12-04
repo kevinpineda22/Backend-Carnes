@@ -58,7 +58,7 @@ const Modelo = await import(url("models/Preliquidacion.model.js"));
 // Preliquidación de res: primer ingreso 23-nov, corte automático 23-nov 21:30 Bogotá = 24-nov 02:30Z.
 const cabecera = (extra = {}) => ({
   id: 1,
-  especie: "res",
+  especie: "cerdo",
   estado: "abierta",
   animales: 20,
   animal_en_pie: "1000000.00",
@@ -75,7 +75,7 @@ const cabecera = (extra = {}) => ({
 
 const recepcion = (extra = {}) => ({
   id: 101,
-  especie: "res",
+  especie: "cerdo",
   fecha_ingreso: "2026-11-23",
   recibido_at: "2026-11-23T15:00:00.000Z", // 10:00 Bogotá, antes del corte
   novillos: "4.00",
@@ -116,7 +116,7 @@ const falla = async (fn, estado, codigo) => {
 test("armarPlanVincular: con instante antes del corte el plan lleva auto_instante para que la RPC lo revalide", () => {
   const r = Modelo.armarPlanVincular({
     cabecera: cabecera(),
-    recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: ANTES, animales: 4, especie: "res" },
+    recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: ANTES, animales: 4, especie: "cerdo" },
     sedes: [],
     instante: ANTES,
   });
@@ -127,7 +127,7 @@ test("armarPlanVincular: con instante antes del corte el plan lleva auto_instant
 test("armarPlanVincular: sin instante (vínculo manual) el plan no lleva auto_instante", () => {
   const r = Modelo.armarPlanVincular({
     cabecera: cabecera(),
-    recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: ANTES, animales: 4, especie: "res" },
+    recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: ANTES, animales: 4, especie: "cerdo" },
     sedes: [],
   });
   assert.equal(r.ok, true);
@@ -138,7 +138,7 @@ test("armarPlanVincular: instante en o después del corte efectivo => corte_cerr
   for (const instante of ["2026-11-24T02:30:00.000Z", DESPUES]) {
     const r = Modelo.armarPlanVincular({
       cabecera: cabecera(),
-      recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: instante, animales: 4, especie: "res" },
+      recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: instante, animales: 4, especie: "cerdo" },
       sedes: [],
       instante,
     });
@@ -305,7 +305,7 @@ test("barrerPendientes: ignora vinculadas, del flujo anterior, no finalizadas, d
     recepcion({ id: 301, preliquidacion_id: 9 }),
     recepcion({ id: 302, liquidacion_id: 4 }),
     recepcion({ id: 303, estado: "Borrador" }),
-    recepcion({ id: 304, especie: "cerdo" }),
+    recepcion({ id: 304, especie: "res" }),
     recepcion({ id: 305, fecha_ingreso: "2026-11-22" }),
     recepcion({ id: 306, fecha_ingreso: "2026-11-26" }),
     recepcion({ id: 307, fecha_ingreso: "2026-11-24" }),
@@ -405,7 +405,7 @@ test("armarPlanVincular: preliquidación sin iniciar + recepción cerrada tras e
   const armar = (instante) =>
     Modelo.armarPlanVincular({
       cabecera: sinIniciar,
-      recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: instante, animales: 4, especie: "res" },
+      recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: instante, animales: 4, especie: "cerdo" },
       sedes: [],
       instante,
     });
@@ -421,7 +421,7 @@ test("armarPlanVincular: un ingreso anterior que adelanta el primer ingreso se m
   const armar = (instante, extra = {}) =>
     Modelo.armarPlanVincular({
       cabecera: cabecera(extra),
-      recepcion: { id: 101, fechaIngreso: "2026-11-21", recibidoAt: instante, animales: 4, especie: "res" },
+      recepcion: { id: 101, fechaIngreso: "2026-11-21", recibidoAt: instante, animales: 4, especie: "cerdo" },
       sedes: [],
       instante,
     });

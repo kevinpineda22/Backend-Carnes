@@ -9,7 +9,7 @@ import { alFinalizar } from "../src/services/preliquidacionInmediato.js";
 // Primer ingreso 1-dic; corte automático 1-dic 21:30 Bogotá = 2026-12-02T02:30:00Z.
 const ABIERTA = {
   id: 10,
-  especie: "res",
+  especie: "cerdo",
   estado: "abierta",
   fecha_primer_ingreso: "2026-12-01",
   ventana_fin: "2026-12-03T04:59:59.999Z",
@@ -47,8 +47,8 @@ test("corteCerroElVinculo con fechaIngreso: mide contra el corte que resulta del
 });
 
 test("elegirPreliquidacion: una sin iniciar no recibe una recepción tardía; antes de su corte sí", () => {
-  const sinIniciar = { id: 12, especie: "res", estado: "abierta", fecha_primer_ingreso: null, ventana_fin: null, liquidada_at: null };
-  const tardia = { especie: "res", fechaIngreso: "2026-12-01", instante: "2026-12-02T14:00:00.000Z" };
+  const sinIniciar = { id: 12, especie: "cerdo", estado: "abierta", fecha_primer_ingreso: null, ventana_fin: null, liquidada_at: null };
+  const tardia = { especie: "cerdo", fechaIngreso: "2026-12-01", instante: "2026-12-02T14:00:00.000Z" };
   assert.deepEqual(elegirPreliquidacion({ abiertas: [sinIniciar], ...tardia }), { ok: false, motivo: "corte_cerrado" });
   assert.deepEqual(elegirPreliquidacion({ abiertas: [sinIniciar], ...tardia, instante: ANTES_DEL_CORTE }), {
     ok: true,
@@ -56,7 +56,7 @@ test("elegirPreliquidacion: una sin iniciar no recibe una recepción tardía; an
   });
   // El ingreso anterior que adelantaría una preliquidación vigente también se rechaza por su corte resultante.
   assert.equal(
-    elegirPreliquidacion({ abiertas: [ABIERTA], especie: "res", fechaIngreso: "2026-11-30", instante: "2026-12-01T10:00:00.000Z" }).motivo,
+    elegirPreliquidacion({ abiertas: [ABIERTA], especie: "cerdo", fechaIngreso: "2026-11-30", instante: "2026-12-01T10:00:00.000Z" }).motivo,
     "corte_cerrado",
   );
 });
@@ -64,7 +64,7 @@ test("elegirPreliquidacion: una sin iniciar no recibe una recepción tardía; an
 test("elegirPreliquidacion: pasado el corte la ventana ya no basta (misma noche y día siguiente)", () => {
   for (const instante of [EN_EL_CORTE, "2026-12-02T03:30:00.000Z", "2026-12-02T14:00:00.000Z"]) {
     assert.deepEqual(
-      elegirPreliquidacion({ abiertas: [ABIERTA], especie: "res", fechaIngreso: "2026-12-02", instante }),
+      elegirPreliquidacion({ abiertas: [ABIERTA], especie: "cerdo", fechaIngreso: "2026-12-02", instante }),
       { ok: false, motivo: "corte_cerrado" },
       instante,
     );
@@ -73,10 +73,10 @@ test("elegirPreliquidacion: pasado el corte la ventana ya no basta (misma noche 
 
 test("elegirPreliquidacion: antes del corte entra como siempre; sin instante solo cuenta la ventana", () => {
   assert.deepEqual(
-    elegirPreliquidacion({ abiertas: [ABIERTA], especie: "res", fechaIngreso: "2026-12-01", instante: ANTES_DEL_CORTE }),
+    elegirPreliquidacion({ abiertas: [ABIERTA], especie: "cerdo", fechaIngreso: "2026-12-01", instante: ANTES_DEL_CORTE }),
     { ok: true, preliquidacionId: 10 },
   );
-  assert.deepEqual(elegirPreliquidacion({ abiertas: [ABIERTA], especie: "res", fechaIngreso: "2026-12-02" }), {
+  assert.deepEqual(elegirPreliquidacion({ abiertas: [ABIERTA], especie: "cerdo", fechaIngreso: "2026-12-02" }), {
     ok: true,
     preliquidacionId: 10,
   });
@@ -84,21 +84,21 @@ test("elegirPreliquidacion: antes del corte entra como siempre; sin instante sol
 
 test("elegirPreliquidacion: un corte manual extendido reabre el vínculo hasta el nuevo corte", () => {
   const extendida = { ...ABIERTA, liquidada_at: "2026-12-02T02:31:00Z", corte_manual: "2026-12-02T20:00:00.000Z" };
-  const elegir = (instante) => elegirPreliquidacion({ abiertas: [extendida], especie: "res", fechaIngreso: "2026-12-02", instante });
+  const elegir = (instante) => elegirPreliquidacion({ abiertas: [extendida], especie: "cerdo", fechaIngreso: "2026-12-02", instante });
   assert.deepEqual(elegir("2026-12-02T12:00:00.000Z"), { ok: true, preliquidacionId: 10 });
   assert.equal(elegir("2026-12-02T20:00:00.000Z").motivo, "corte_cerrado");
 });
 
 test("elegirPreliquidacion: con la anterior cerrada por corte elige la que sigue vigente o la sin iniciar", () => {
   const vieja = { ...ABIERTA, liquidada_at: "2026-12-02T02:31:00Z" };
-  const siguiente = { id: 11, especie: "res", estado: "abierta", fecha_primer_ingreso: "2026-12-02", ventana_fin: "2026-12-04T04:59:59.999Z", liquidada_at: null };
-  const sinIniciar = { id: 12, especie: "res", estado: "abierta", fecha_primer_ingreso: null, ventana_fin: null, liquidada_at: null };
+  const siguiente = { id: 11, especie: "cerdo", estado: "abierta", fecha_primer_ingreso: "2026-12-02", ventana_fin: "2026-12-04T04:59:59.999Z", liquidada_at: null };
+  const sinIniciar = { id: 12, especie: "cerdo", estado: "abierta", fecha_primer_ingreso: null, ventana_fin: null, liquidada_at: null };
   const instante = "2026-12-02T14:00:00.000Z";
-  const elegir = (abiertas, especie = "res") => elegirPreliquidacion({ abiertas, especie, fechaIngreso: "2026-12-02", instante });
+  const elegir = (abiertas, especie = "cerdo") => elegirPreliquidacion({ abiertas, especie, fechaIngreso: "2026-12-02", instante });
   assert.deepEqual(elegir([vieja, siguiente]), { ok: true, preliquidacionId: 11 });
   assert.deepEqual(elegir([vieja, sinIniciar]), { ok: true, preliquidacionId: 12 });
   assert.equal(elegir([vieja]).motivo, "corte_cerrado");
-  assert.equal(elegir([vieja], "cerdo").motivo, "sin_preliquidacion");
+  assert.equal(elegir([vieja], "res").motivo, "sin_preliquidacion");
 });
 
 // ─── validarCorteManual sobre una liquidada ────────────────────────────────
@@ -106,7 +106,7 @@ test("elegirPreliquidacion: con la anterior cerrada por corte elige la que sigue
 const AHORA_TARDE = new Date("2026-11-21T13:00:00.000Z"); // 08:00 Bogotá del 21-nov
 const liquidada = (extra = {}) => ({
   id: 7,
-  especie: "res",
+  especie: "cerdo",
   estado: "abierta",
   fecha_primer_ingreso: "2026-11-20",
   liquidada_at: "2026-11-21T02:31:00.000Z",
@@ -136,7 +136,7 @@ test("validar: no se acorta dejando fuera una sede ya vinculada", () => {
 });
 
 test("validar: no se extiende si otra preliquidación abierta de la especie, posterior, sigue vigente", () => {
-  const base = { id: 8, especie: "res", estado: "abierta", fecha_primer_ingreso: "2026-11-21", corte_manual: null };
+  const base = { id: 8, especie: "cerdo", estado: "abierta", fecha_primer_ingreso: "2026-11-21", corte_manual: null };
   const corte = "2026-11-21T20:00:00-05:00";
   const validar = (otra, preliq = liquidada()) => validarCorteManual({ corte, preliq, otras: [otra], ahora: AHORA_TARDE });
   const solapa = validar(base);
@@ -145,7 +145,7 @@ test("validar: no se extiende si otra preliquidación abierta de la especie, pos
   assert.equal(validar({ ...base, fecha_primer_ingreso: null }).codigo, "corte_solapa");
   for (const otra of [
     { ...base, id: 7 },
-    { ...base, especie: "cerdo" },
+    { ...base, especie: "res" },
     { ...base, id: 6 },
     { ...base, estado: "cerrada" },
     { ...base, estado: "anulada" },
@@ -157,7 +157,7 @@ test("validar: no se extiende si otra preliquidación abierta de la especie, pos
 
 test("validar: restablecer el automático también revisa el solape cuando extiende el corte vigente", () => {
   const manualTemprano = liquidada({ fecha_primer_ingreso: "2026-11-21", corte_manual: "2026-11-21T14:00:00.000Z" });
-  const otra = { id: 8, especie: "res", estado: "abierta", fecha_primer_ingreso: null, corte_manual: null };
+  const otra = { id: 8, especie: "cerdo", estado: "abierta", fecha_primer_ingreso: null, corte_manual: null };
   const r = validarCorteManual({ corte: null, preliq: manualTemprano, otras: [otra], ahora: AHORA_TARDE });
   assert.deepEqual([r.ok, r.estado, r.codigo], [false, 409, "corte_solapa"]);
   assert.equal(validarCorteManual({ corte: null, preliq: manualTemprano, otras: [], ahora: AHORA_TARDE }).ok, true);
@@ -172,7 +172,7 @@ test("alFinalizar: corte_cerrado encola el aviso sin_preliquidacion por recepci�
   const alertas = [];
   const error = Object.assign(new Error("cierre pasado"), { codigo: "corte_cerrado" });
   const r = await alFinalizar(
-    { id: 101, especie: "res", fecha_ingreso: "2026-12-02", recibido_por: "x" },
+    { id: 101, especie: "cerdo", fecha_ingreso: "2026-12-02", recibido_por: "x" },
     { inicioPeticion: 0, ahora: new Date("2026-12-02T14:00:00Z") },
     {
       motivoApagado: () => null,

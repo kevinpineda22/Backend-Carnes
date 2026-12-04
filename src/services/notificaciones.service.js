@@ -560,6 +560,9 @@ const CAMPOS_PRELIQUIDACION = {
   ventana_fin: ["Fin de la ventana", "fecha"],
   fecha_ingreso: ["Fecha de ingreso", "texto"],
   recepcion_id: ["Recepción", "id"],
+  taller_id: ["Taller al que se asociaron", "id"],
+  siesa_estado: ["Estado del CEI en SIESA", "texto"],
+  alcance: ["Alcance de la utilidad negativa", "texto"],
   servicio_real: ["Servicio real", "dinero"],
   servicio_aplicado: ["Servicio aplicado", "dinero"],
   diferencia: ["Diferencia", "dinero"],
@@ -577,6 +580,14 @@ const AVISOS_PRELIQUIDACION = {
       "La sede tiene más animales de los que quedan por asignar. No consume animales ni se envía a SIESA " +
       "hasta que se corrija (editar cantidades, desvincular otras sedes o vincularla a mano).",
     campos: ["solicitados", "restantes"],
+  },
+  utilidad_negativa_aviso: {
+    titulo: "Novedad: utilidad negativa (se envía igual a SIESA)",
+    grave: false,
+    texto:
+      "La utilidad es negativa. No se bloquea: el taller se costea y se envía a SIESA normalmente. " +
+      "Se avisa para que se revise el costeo (precio de compra, gastos, vísceras) con la utilidad indicada.",
+    campos: ["alcance", "utilidad", "gasto_sede", "animales"],
   },
   utilidad_negativa: {
     titulo: "Sede bloqueada: utilidad negativa",
@@ -616,6 +627,15 @@ const AVISOS_PRELIQUIDACION = {
     grave: false,
     texto: "La recepción ya tiene un documento oficial del flujo anterior, por eso no se vinculó a la preliquidación.",
     campos: ["recepcion_id", "fecha_ingreso", "motivo"],
+  },
+  visceras_anticipadas_sin_siesa: {
+    titulo: "Vísceras anticipadas asociadas al taller pero aún sin SIESA",
+    grave: true,
+    texto:
+      "Al cerrar un taller de res se asociaron las vísceras anticipadas de su sede (recepción de solo vísceras), pero su CEI " +
+      "todavía no está en SIESA (o no se pudieron asociar o revisar, ver el motivo). El taller ya no ingresa sus propias vísceras: " +
+      "reenvíe las vísceras anticipadas desde el panel de SIESA para que no queden sin ingresar.",
+    campos: ["recepcion_id", "taller_id", "fecha_ingreso", "siesa_estado", "motivo"],
   },
   fuera_ventana: {
     titulo: "Recepción fuera de la ventana de la preliquidación",

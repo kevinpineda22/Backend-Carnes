@@ -137,6 +137,7 @@ const CLAVES = [
   "preliquidacion_id", "sede_row_id", "sede_id", "sede_nombre", "recepcion_id", "especie", "estado", "congelada",
   "animales", "gasto_sede", "utilidad", "utilidad_final", "servicio_compra", "valor_viceras", "valor_retomas",
   "costo_teorico", "costo_real", "factor", "cortes", "totales", "bloqueos", "advertencias", "costeo_previo_obsoleto",
+  "visceras_anticipadas",
 ];
 
 test("hoja en vivo: tiene la forma acordada y no escribe nada", async () => {
@@ -279,11 +280,11 @@ test("hoja en vivo con servicio en cero: bloqueo servicio_cero y costos nulos", 
   assert.ok(h.cortes.every((c) => c.costo_total === null));
 });
 
-test("hoja en vivo con utilidad negativa: calcula y reporta el bloqueo", async () => {
+test("hoja en vivo con utilidad negativa: calcula, no bloquea (solo es una novedad)", async () => {
   tablas.carnes_recepcion_items[0] = corte(1, 101, 1, { cantidad: "1", costo_base: "1000" });
   tablas.carnes_recepcion_items[1] = corte(2, 101, 2, { cantidad: "1", costo_base: "1000", tipo: "adicional" });
   const h = await Modelo.hojaSede(1, 11);
-  assert.deepEqual(h.bloqueos.map((b) => b.motivo), ["utilidad_negativa"]);
+  assert.deepEqual(h.bloqueos, []);
   assert.ok(Number(h.utilidad) < 0);
   assert.equal(typeof h.costo_real, "number");
 });

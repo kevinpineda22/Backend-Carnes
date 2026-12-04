@@ -9,13 +9,28 @@
  *   instante (inclusive) es "precorte" y entra a la primera liquidación. Un admin puede
  *   fijar a mano otro instante (`corte_manual`): el corte efectivo es ese si existe y, si
  *   no, el automático (`corteEfectivo`). Todo consumidor del corte pasa por ahí.
- * - Ventana: 2 días calendario Bogotá desde el primer ingreso, hasta las
- *   23:59:59.999 del segundo día (no son 48 horas).
+ * - Res: el corte rige igual que en cerdo para LIQUIDAR (da tiempo a cargar servicio y gastos el día en que
+ *   empiezan a llegar talleres; lo vinculado antes espera al corte), pero NO cierra el vínculo: tras liquidar sigue
+ *   vinculando talleres hasta agotar los animales (o hasta que un admin la cierre) y cada uno se envía al vincularse.
+ *   Se reconoce con `vinculaHastaAgotar(especie)`.
+ * - Ventana (cerdo): 2 días calendario Bogotá desde el primer ingreso, hasta las
+ *   23:59:59.999 del segundo día (no son 48 horas). Res no tiene ventana: `VENTANA_FIN_SIN_LIMITE`.
  */
 
 const OFFSET_BOGOTA_H = 5; // Bogotá = UTC-5: la hora local + 5 es la hora UTC.
 const MS_MINUTO = 60_000;
 const MARGEN_CORRIDA_PERDIDA_MIN = 60;
+
+/**
+ * Fin de ventana de las especies sin ventana (res). La base exige una `ventana_fin` no nula para vincular
+ * (`carnes_preliq_vincular`), así que se usa un instante tan lejano que nunca limita el ingreso.
+ */
+export const VENTANA_FIN_SIN_LIMITE = new Date(Date.UTC(9999, 11, 31, 23, 59, 59, 999));
+
+/** Res vincula talleres hasta agotar sus animales: ni el corte ni la ventana cierran el vínculo. */
+export function vinculaHastaAgotar(especie) {
+  return especie === "res";
+}
 
 /** Parsea `YYYY-MM-DD` validando que sea una fecha real. */
 function parsearFecha(fechaISO) {
@@ -144,6 +159,8 @@ export function corridaPerdida({ preliq, corridas = [], ahora }) {
 
 /** Ventana vencida con animales sin asignar y sin aviso previo (alerta única). */
 export function ventanaVencida({ preliq, ahora }) {
+  // Res no tiene ventana: vincula hasta agotar los animales.
+  if (vinculaHastaAgotar(preliq?.especie)) return false;
   if (!preliq?.ventana_fin || preliq.estado !== "abierta") return false;
   if (!(preliq.restantes > 0) || preliq.aviso_ventana_at) return false;
   return aInstante(preliq.ventana_fin).getTime() < aInstante(ahora).getTime();

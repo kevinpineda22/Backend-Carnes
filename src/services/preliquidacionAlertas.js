@@ -43,6 +43,8 @@ export const EVENTOS_ALERTA = Object.freeze([
   "requiere_correccion",
   "corrida_perdida",
   "cerrada",
+  "visceras_anticipadas_sin_siesa",
+  "utilidad_negativa_aviso",
 ]);
 
 /**
@@ -51,6 +53,8 @@ export const EVENTOS_ALERTA = Object.freeze([
  * - `recepcion`: sede 0 y `ocurrencia` = id de la recepción (el aviso se genera antes de tener sede).
  * - `alterna`: sede 0 y `ocurrencia` = id de la alterna.
  * - `preliquidacion`: sede 0 y ocurrencia 0 (una vez por preliquidación).
+ * - `sede_unica`: sede real (0 para el total de la preliquidación) y ocurrencia 0: un solo aviso por sede aunque el
+ *   cron recostee cada hora y la versión de la sede cambie.
  */
 export const REGLA_OCURRENCIA = Object.freeze({
   excede_animales: "sede",
@@ -69,6 +73,8 @@ export const REGLA_OCURRENCIA = Object.freeze({
   sin_preliquidacion: "recepcion",
   fuera_ventana: "recepcion",
   oficial_legacy: "recepcion",
+  visceras_anticipadas_sin_siesa: "recepcion",
+  utilidad_negativa_aviso: "sede_unica",
   servicio_tardio: "alterna",
   ventana_vencida: "preliquidacion",
   corrida_perdida: "preliquidacion",
@@ -138,6 +144,8 @@ function claveNormalizada(evento, datos) {
   switch (REGLA_OCURRENCIA[evento]) {
     case "preliquidacion":
       return { preliquidacion_id: preliquidacionId, sede_id: 0, ocurrencia: 0 };
+    case "sede_unica":
+      return { preliquidacion_id: preliquidacionId, sede_id: sedeId, ocurrencia: 0 };
     case "recepcion":
     case "alterna":
       return { preliquidacion_id: preliquidacionId, sede_id: 0, ocurrencia };

@@ -11,8 +11,11 @@ import {
   puedeCorregirComoAdmin,
 } from "../shared/estados.js";
 import { hoyBogota } from "../shared/fechaBogota.js";
+import { centavosATexto } from "../shared/preliquidacionCosteo.js";
+import { valorVicerasSede } from "../shared/preliquidacionFuentes.js";
 import { puedeEliminarRecepcion } from "../shared/eliminacionAdmin.js";
 import * as PreliquidacionModel from "./Preliquidacion.model.js";
+import { encolarAlerta } from "../services/preliquidacionAlertas.js";
 import { exigirSinPreliquidacion, preliquidacionIdDeRecepcion, preliquidacionIdsDeRecepciones } from "./PreliquidacionGuardas.model.js";
 import { recalcularVicerasPorNovillo, cantidadPorNovillo } from "../shared/visceras.js";
 import { COLUMNAS_RECEPCION, COLUMNAS_FIRMA_RECIBIDOR } from "../shared/recepcionColumnas.js";
@@ -80,7 +83,9 @@ export async function obtener(id, db = supabase) {
  * en vez de tumbar el detalle.
  */
 export async function obtenerDetalleAdmin(id) {
-  const recepcion = await obtener(id);
+  const base = await obtener(id);
+  // Solo un taller de res puede tener vísceras asociadas: cerdo y solo vísceras se ahorran las lecturas.
+  const recepcion = base.especie === "res" && !base.solo_visceras ? { ...base, ...(await viscerasAsociadasDeTaller(id)) } : base;
 
   const { data, error } = await supabase
     .from(TABLE)
@@ -95,6 +100,21 @@ export async function obtenerDetalleAdmin(id) {
     throw new Error(`Error al leer la firma del recibidor: ${error.message}`);
   }
   return { ...recepcion, ...(data || {}) };
+}
+
+/**
+ * Para el detalle del admin de un taller de res: las vísceras anticipadas ya asociadas a él (origen, CEI en SIESA,
+ * cada víscera con su valor y el subtotal), para que se vea que sus propias vísceras no se ingresan (las reemplazan).
+ * Solo lectura; una recepción que no es taller de res, sin asociadas, o un fallo de lectura no agregan nada.
+ */
+async function viscerasAsociadasDeTaller(id) {
+  try {
+    const { asociadas } = await viscerasAnticipadasDeTaller(id);
+    return asociadas.length ? { visceras_anticipadas: asociadas } : {};
+  } catch (error) {
+    console.warn(`No se pudieron leer las vísceras asociadas del taller ${id}: ${error?.message}`);
+    return {};
+  }
 }
 
 /**
@@ -142,7 +162,19 @@ export async function listar({
   // lectura para toda la página. Un fallo se propaga como el de cualquier otra lectura; sin la
   // columna (antes de sql/038) el helper devuelve un mapa vacío y todas quedan en null.
   const vinculos = await preliquidacionIdsDeRecepciones(filas.map((f) => f.id));
-  return filas.map((f) => ({ ...f, preliquidacion_id: vinculos.get(String(f.id)) ?? null }));
+  // Las de solo vísceras (pocas) llevan el estado de su CEI en SIESA para que la bandeja diga si ya están ingresadas.
+  const cei = new Map(
+    await Promise.all(
+      filas
+        .filter((f) => f.solo_visceras)
+        .map(async (f) => [String(f.id), await SiesaEnvioModel.estadoCeiVisceras(f.id).catch(() => null)]),
+    ),
+  );
+  return filas.map((f) => ({
+    ...f,
+    preliquidacion_id: vinculos.get(String(f.id)) ?? null,
+    ...(f.solo_visceras ? { visceras_siesa: cei.get(String(f.id)) ?? null } : {}),
+  }));
 }
 
 /**
@@ -1171,8 +1203,12 @@ export const LIMPIAR_RECIBIDOR = {
  * de la base, no del cliente) o "Otro" con nombre y cédula, y una firma PNG válida.
  * Se validan ANTES de mover el estado y se escriben en el MISMO UPDATE que lo
  * mueve: nunca queda una recepción cerrada sin firma.
+ *
+ * Taller de res: antes de salir de Borrador se asocian solas todas las vísceras anticipadas pendientes de su sede
+ * (`asociarViscerasAnticipadasAlCerrar`), para que las del taller no se ingresen dos veces; las que aún no están en
+ * SIESA se avisan al admin. Nunca hace fallar el cierre. `opciones.asociarVisceras` permite sustituirla en pruebas.
  */
-export async function finalizar(id, { recibido_por, recibidor, firma_data }, db = supabase) {
+export async function finalizar(id, { recibido_por, recibidor, firma_data }, db = supabase, opciones = {}) {
   const recepcion = await obtener(id, db);
 
   const conCantidad = recepcion.items.filter((i) => Number(i.cantidad) > 0);
@@ -1207,6 +1243,17 @@ export async function finalizar(id, { recibido_por, recibidor, firma_data }, db 
   const firma = validarFirma(firma_data);
   if (!firma.ok) throw createError(400, firma.mensaje, firma.codigo);
 
+  // Las vísceras se asocian cuando ya no queda nada que pueda rechazar el cierre por datos del recibidor, y ANTES
+  // de que el taller salga de Borrador: así la preliquidación y el envío a SIESA ya ven el taller sin vísceras propias.
+  let asociadasAlCerrar = [];
+  try {
+    const hecho = await (opciones.asociarVisceras ?? asociarViscerasAnticipadasAlCerrar)(recepcion);
+    asociadasAlCerrar = hecho?.asociadas ?? [];
+  } catch (error) {
+    // Defensa en profundidad: la asociación ya atrapa sus errores, pero nada de lo suyo puede impedir el cierre.
+    console.error(`Taller ${id}: la asociación automática de vísceras anticipadas falló: ${error?.message}`);
+  }
+
   const ahora = new Date().toISOString();
   try {
     return await cambiarEstado(
@@ -1227,6 +1274,9 @@ export async function finalizar(id, { recibido_por, recibidor, firma_data }, db 
       db,
     );
   } catch (e) {
+    // El taller sigue en Borrador: se deshace la asociación automática para que el recibidor pueda reintentar
+    // (al cerrar de nuevo se asocian otra vez) y sus vísceras no queden en 0 sin anticipadas que las cubran.
+    await deshacerAsociacionAlCerrar(recepcion, asociadasAlCerrar);
     // Sin sql/027 reintentar no sirve: no hay nada que el recibidor pueda arreglar.
     // Se corta con un código propio para que el front no lo mande al reintento de firma.
     if (faltaMigracion027(e)) {
@@ -1238,6 +1288,33 @@ export async function finalizar(id, { recibido_por, recibidor, firma_data }, db 
       );
     }
     throw e;
+  }
+}
+
+/**
+ * Deshace la asociación automática de `finalizar` cuando el cierre falló después: las anticipadas vuelven a quedar
+ * pendientes y las vísceras del taller recuperan las cantidades que tenían al empezar el cierre (la copia que ya
+ * leyó `finalizar`; más fiel que recalcular, que no devolvería las digitadas). Nunca lanza: es una compensación.
+ */
+async function deshacerAsociacionAlCerrar(taller, asociadas) {
+  if (!asociadas?.length) return;
+  try {
+    const { error } = await supabase
+      .from(TABLE)
+      .update({ taller_recepcion_id: null })
+      .in("id", asociadas)
+      .eq("taller_recepcion_id", taller.id);
+    if (error) throw new Error(error.message);
+    const propias = (taller.items ?? []).filter((i) => i.tipo === "vicera" && Number(i.cantidad) > 0);
+    for (const i of propias) {
+      const { error: errorItem } = await supabase.from(TABLE_ITEMS).update({ cantidad: i.cantidad }).eq("id", i.id);
+      if (errorItem) throw new Error(errorItem.message);
+    }
+  } catch (error) {
+    console.error(
+      `Taller ${taller.id}: el cierre falló y no se pudo deshacer la asociación de las vísceras ${asociadas.join(", ")}: ${error?.message}. ` +
+        "Quítelas a mano desde el taller.",
+    );
   }
 }
 
@@ -1267,7 +1344,9 @@ export async function reabrir(id, db = supabase) {
 // (novillos + vísceras, sin cortes) y esas vísceras se ingresan a SIESA al cerrarla. Cuando llega el taller a
 // esa sede, al abrirlo el recibidor ve esas vísceras pendientes y las asocia: el taller ya no ingresa vísceras
 // (las suyas quedan en 0) y la preliquidación usa las de la recepción anticipada para la utilidad de la sede.
-// Se asocia o se quita solo con el taller en Borrador: al cerrarlo, la preliquidación ya las cuenta.
+// Se asocia o se quita solo con el taller en Borrador: al cerrarlo, la preliquidación ya las cuenta. Al cerrar el
+// taller se asocian solas (`asociarViscerasAnticipadasAlCerrar`); la asociación manual sigue exigiendo CEI `ok`
+// (es una decisión explícita del recibidor; la automática, en cambio, avisa al admin cuando el CEI no está ok).
 
 /** Días hacia atrás en que se ofrecen vísceras anticipadas pendientes al abrir un taller. */
 export const DIAS_VISCERAS_PENDIENTES = 14;
@@ -1309,22 +1388,33 @@ export async function viscerasAnticipadasDeTaller(tallerId) {
   if (todas.length) {
     const { data, error: errorItems } = await supabase
       .from(TABLE_ITEMS)
-      .select("recepcion_id, descripcion, cantidad, unidad")
+      .select("recepcion_id, descripcion, cantidad, unidad, costo_base")
       .in("recepcion_id", todas.map((r) => r.id))
       .eq("tipo", "vicera");
     if (errorItems) throw new Error(`Error al leer las vísceras anticipadas: ${errorItems.message}`);
     visceras = data || [];
   }
   const estadosCei = new Map(
-    await Promise.all(todas.map(async (r) => [String(r.id), await SiesaEnvioModel.estadoCeiVisceras(r.id)])),
+    // Leer el estado del CEI es informativo: un fallo ahí (null = "no ok") no puede romper la lista, o el cierre
+    // de un taller se saltaría la asociación y las anticipadas quedarían para el taller siguiente.
+    await Promise.all(
+      todas.map(async (r) => [String(r.id), await SiesaEnvioModel.estadoCeiVisceras(r.id).catch(() => null)]),
+    ),
   );
-  const conVisceras = (r) => ({
-    ...r,
-    siesa: estadosCei.get(String(r.id)) ?? null,
-    visceras: visceras
-      .filter((i) => String(i.recepcion_id) === String(r.id) && Number(i.cantidad) > 0)
-      .map(({ descripcion, cantidad, unidad }) => ({ descripcion, cantidad: Number(cantidad), unidad: unidad ?? null })),
-  });
+  const conVisceras = (r) => {
+    const propias = visceras.filter((i) => String(i.recepcion_id) === String(r.id) && Number(i.cantidad) > 0);
+    return {
+      ...r,
+      siesa: estadosCei.get(String(r.id)) ?? null,
+      visceras: propias.map((i) => ({
+        descripcion: i.descripcion,
+        cantidad: Number(i.cantidad),
+        unidad: i.unidad ?? null,
+        valor: centavosATexto(valorVicerasSede({ items: [i] }, "res")),
+      })),
+      valor: centavosATexto(valorVicerasSede({ items: propias }, "res")),
+    };
+  };
   return { pendientes: (pendientes.data || []).map(conVisceras), asociadas: (asociadas.data || []).map(conVisceras) };
 }
 
@@ -1336,16 +1426,11 @@ async function exigirTallerRes(tallerId) {
   return taller;
 }
 
-/** Asocia vísceras anticipadas pendientes de la sede al taller (en Borrador) y deja en 0 las vísceras del taller. */
-export async function asociarViscerasAnticipadas(tallerId, soloId) {
-  const taller = await exigirTallerRes(tallerId);
-  // Solo las que ya están en SIESA: si no, el taller quedaría sin vísceras y esas nunca entrarían.
-  if ((await SiesaEnvioModel.estadoCeiVisceras(soloId)) !== "ok") {
-    throw createError(
-      409,
-      `Las vísceras de la recepción #${soloId} todavía no están en SIESA: el administrador debe reenviarlas antes de asociarlas.`,
-    );
-  }
+/**
+ * Asocia unas vísceras anticipadas al taller y deja en 0 las vísceras del taller. Solo escribe: quien llama
+ * valida que el taller sea de res en Borrador y que el CEI de las vísceras esté `ok`. 409 si ya no están pendientes.
+ */
+async function asociarYAnularViscerasDelTaller(taller, soloId) {
   const { data, error } = await supabase
     .from(TABLE)
     .update({ taller_recepcion_id: taller.id })
@@ -1365,9 +1450,107 @@ export async function asociarViscerasAnticipadas(tallerId, soloId) {
     .update({ cantidad: 0 })
     .eq("recepcion_id", taller.id)
     .eq("tipo", "vicera");
-  if (errorItems) throw new Error(`Error al limpiar las vísceras del taller: ${errorItems.message}`);
+  if (errorItems) {
+    // No es atómico (dos escrituras): se compensa para no dejar el taller asociado con sus vísceras sin anular
+    // (se contarían dos veces). Si ni la compensación funciona, el mensaje lo dice.
+    const { error: errorRevertir } = await supabase
+      .from(TABLE)
+      .update({ taller_recepcion_id: null })
+      .eq("id", soloId)
+      .eq("taller_recepcion_id", taller.id);
+    throw new Error(
+      errorRevertir
+        ? `No se pudieron limpiar las vísceras del taller (${errorItems.message}) y tampoco se pudo revertir la asociación de la recepción #${soloId} (${errorRevertir.message}): quite la asociación a mano.`
+        : `No se pudieron limpiar las vísceras del taller (${errorItems.message}); la asociación de la recepción #${soloId} se revirtió.`,
+    );
+  }
+}
 
+/** Asocia vísceras anticipadas pendientes de la sede al taller (en Borrador) y deja en 0 las vísceras del taller. */
+export async function asociarViscerasAnticipadas(tallerId, soloId) {
+  const taller = await exigirTallerRes(tallerId);
+  // Solo las que ya están en SIESA: si no, el taller quedaría sin vísceras y esas nunca entrarían.
+  if ((await SiesaEnvioModel.estadoCeiVisceras(soloId)) !== "ok") {
+    throw createError(
+      409,
+      `Las vísceras de la recepción #${soloId} todavía no están en SIESA: el administrador debe reenviarlas antes de asociarlas.`,
+    );
+  }
+  await asociarYAnularViscerasDelTaller(taller, soloId);
   return { recepcion: await obtener(taller.id), ...(await viscerasAnticipadasDeTaller(taller.id)) };
+}
+
+/**
+ * Asociación automática al cerrar un taller de res (la manual, `asociarViscerasAnticipadas`, sigue disponible
+ * pero ya no es necesaria). Se asocian TODAS las vísceras anticipadas pendientes de la sede (mismas reglas de la lista
+ * de pendientes: solo vísceras aprobada, sin taller ni preliquidación, de los últimos `DIAS_VISCERAS_PENDIENTES`
+ * días), y las vísceras del taller quedan en 0: la liquidación del taller solo es correcta con ellas asociadas.
+ *
+ * Si el CEI de una asociada no está `ok` en SIESA, se encola la alerta `visceras_anticipadas_sin_siesa` para el
+ * administrador: están asociadas al taller pero hay que reenviarlas (el estado queda visible en `siesa` de
+ * `viscerasAnticipadasDeTaller`). NUNCA lanza ni retrasa el cierre: un error por pendiente se registra, se avisa con
+ * la misma alerta (con el motivo) y se sigue con las demás.
+ *
+ * @param {object} taller recepción recién leída por `finalizar` (en Borrador)
+ * @returns {Promise<{asociadas: Array<number|string>, sinSiesa: Array<number|string>, fallidas: Array<number|string>}>}
+ *   `sinSiesa` son las asociadas cuyo CEI no está `ok`.
+ */
+export async function asociarViscerasAnticipadasAlCerrar(
+  taller,
+  { encolar = encolarAlerta, leerPendientes = viscerasAnticipadasDeTaller, log = console } = {},
+) {
+  const resultado = { asociadas: [], sinSiesa: [], fallidas: [] };
+  if (!taller || taller.especie !== "res" || taller.solo_visceras || taller.estado !== ESTADOS.BORRADOR) return resultado;
+
+  const avisar = async (soloId, detalle) => {
+    try {
+      await encolar(
+        {
+          evento: "visceras_anticipadas_sin_siesa",
+          preliquidacionId: 0,
+          sedeId: 0,
+          ocurrencia: soloId,
+          detalle: { recepcion_id: soloId, taller_id: taller.id, ...detalle },
+        },
+        { log },
+      );
+    } catch (error) {
+      log.error?.(`Alerta de vísceras anticipadas de la recepción ${soloId} falló: ${error?.message}`);
+    }
+  };
+
+  try {
+    const { pendientes } = await leerPendientes(taller.id);
+    for (const pendiente of pendientes) {
+      try {
+        await asociarYAnularViscerasDelTaller(taller, pendiente.id);
+      } catch (error) {
+        // Otro cierre u otra pestaña la tomó primero (409): ya no está pendiente, nada que avisar. Lo demás sí.
+        if (error?.statusCode === 409) continue;
+        log.error?.(`Taller ${taller.id}: no se pudieron asociar las vísceras de la recepción ${pendiente.id}: ${error?.message}`);
+        resultado.fallidas.push(pendiente.id);
+        await avisar(pendiente.id, { motivo: `No se pudo asociar automáticamente: ${error?.message}` });
+        continue;
+      }
+      resultado.asociadas.push(pendiente.id);
+      if (pendiente.siesa !== "ok") {
+        log.warn?.(
+          `Taller ${taller.id}: las vísceras anticipadas de la recepción ${pendiente.id} se asociaron pero no están en SIESA (${pendiente.siesa ?? "sin envío"}).`,
+        );
+        resultado.sinSiesa.push(pendiente.id);
+        await avisar(pendiente.id, { siesa_estado: pendiente.siesa ?? "sin envío" });
+      }
+    }
+  } catch (error) {
+    // Sin poder leer las pendientes el taller se cierra con sus propias vísceras y las anticipadas quedarían para
+    // el taller siguiente de la sede (dobles en uno, faltantes en otro): se avisa al admin con el taller como ocurrencia.
+    log.error?.(`Taller ${taller.id}: no se pudieron revisar las vísceras anticipadas al cerrar: ${error?.message}`);
+    resultado.error = error?.message ?? String(error);
+    await avisar(taller.id, {
+      motivo: `No se pudieron revisar las vísceras anticipadas al cerrar el taller #${taller.id}; revíselas y asócielas a mano (${resultado.error}).`,
+    });
+  }
+  return resultado;
 }
 
 /** Quita unas vísceras anticipadas del taller (en Borrador): vuelven a quedar pendientes. */

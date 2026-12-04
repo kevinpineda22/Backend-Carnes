@@ -300,8 +300,8 @@ const casos = [
   { nombre: "bloqueada(servicio_cero) -> calculada", estado: "bloqueada", extra: { motivo_bloqueo: "servicio_cero", gasto_sede: null }, esperado: "calculada" },
   { nombre: "bloqueada(armado_invalido) -> calculada", estado: "bloqueada", extra: { motivo_bloqueo: "armado_invalido", gasto_sede: null }, esperado: "calculada" },
   { nombre: "bloqueada(costeo_invalido) -> calculada", estado: "bloqueada", extra: { motivo_bloqueo: "costeo_invalido", gasto_sede: null }, esperado: "calculada" },
-  { nombre: "res: calculada con utilidad TOTAL negativa -> bloqueada(utilidad_negativa)", estado: "calculada", costoBase: "100", costoBaseOtra: "100", esperado: "bloqueada" },
-  { nombre: "res: bloqueada(utilidad_negativa) con utilidad TOTAL negativa -> bloqueada", estado: "bloqueada", extra: { motivo_bloqueo: "utilidad_negativa", gasto_sede: null }, costoBase: "100", costoBaseOtra: "100", esperado: "bloqueada" },
+  { nombre: "res: calculada con utilidad TOTAL negativa -> calculada (ya no bloquea, solo avisa)", estado: "calculada", costoBase: "100", costoBaseOtra: "100", esperado: "calculada" },
+  { nombre: "res: bloqueada(utilidad_negativa) heredada con utilidad TOTAL negativa -> se libera (lista_para_enviar)", estado: "bloqueada", extra: { motivo_bloqueo: "utilidad_negativa", gasto_sede: null }, costoBase: "100", costoBaseOtra: "100", esperado: "lista_para_enviar" },
   { nombre: "res: utilidad negativa de la sede compensada por el total -> calculada", estado: "calculada", costoBase: "100", esperado: "calculada" },
 ];
 
@@ -436,11 +436,11 @@ function escenarioVisceras({ conInformativas }) {
   };
 }
 
-test("vísceras: con solo las 5 de bonificación la sede sigue bloqueada (utilidad -471.168,75)", async () => {
+test("vísceras: con solo las 5 de bonificación la utilidad sigue negativa (-471.168,75): ya no bloquea, se libera y avisa", async () => {
   escenarioVisceras({ conInformativas: false });
   await recalcular({}, null);
   const [congelar] = rpcDe("carnes_preliq_congelar_sede");
-  assert.equal(congelar.args.p_plan.hacia, "bloqueada");
+  assert.equal(congelar.args.p_plan.hacia, "lista_para_enviar");
   assert.equal(congelar.args.p_plan.utilidad, "-471168.75");
   assert.equal(congelar.args.p_plan.valor_viceras, "1441300.00");
 });

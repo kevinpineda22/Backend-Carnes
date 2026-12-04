@@ -121,8 +121,8 @@ function transporte(respuestas = [{ success: true }]) {
 
 const base = (extra = {}) => ({ db: extra.db, log: logger(), env: ENV_ON, ...extra });
 
-test("EVENTOS_ALERTA lista los 20 tipos (los 18 del diseño, visceras_error y visceras_agotadas) y REGLA_OCURRENCIA cubre cada uno", () => {
-  assert.equal(EVENTOS_ALERTA.length, 20);
+test("EVENTOS_ALERTA lista los 22 tipos (los 18 del diseño, visceras_error, visceras_agotadas, visceras_anticipadas_sin_siesa y utilidad_negativa_aviso) y REGLA_OCURRENCIA cubre cada uno", () => {
+  assert.equal(EVENTOS_ALERTA.length, 22);
   for (const e of EVENTOS_ALERTA) assert.ok(REGLA_OCURRENCIA[e], `falta regla para ${e}`);
 });
 

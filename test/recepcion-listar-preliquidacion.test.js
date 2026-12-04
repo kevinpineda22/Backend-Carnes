@@ -74,3 +74,14 @@ test("listar: si falla la lectura de vínculos el error se propaga como el de cu
   fallaVinculos = true;
   await assert.rejects(() => Recepcion.listar({}), /preliquidaciones de las recepciones/);
 });
+
+test("listar: las de solo vísceras traen solo_visceras, taller_recepcion_id y visceras_siesa; las demás no llevan visceras_siesa", async () => {
+  tablas.carnes_recepciones.push({ id: 4, estado: "Aprobado", preliquidacion_id: null, solo_visceras: true, taller_recepcion_id: 255 });
+  tablas.carnes_siesa_envios = [];
+  const filas = await Recepcion.listar({});
+  const solo = filas.find((f) => f.id === 4);
+  assert.equal(solo.solo_visceras, true);
+  assert.equal(solo.taller_recepcion_id, 255);
+  assert.equal("visceras_siesa" in solo, true);
+  assert.equal("visceras_siesa" in filas.find((f) => f.id === 1), false);
+});
