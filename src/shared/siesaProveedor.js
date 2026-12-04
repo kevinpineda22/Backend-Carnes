@@ -53,6 +53,7 @@
  * consecutivo como llave. Cabe en 8 dígitos hasta la recepción #99999999.
  */
 import { bloqueoNotaCreditoProveedor } from "../config/siesa.js";
+import { MENSAJE_SIN_DEVOLUCIONES, validarRecepcionContraConfig } from "./configProveedor.js";
 import { ajustarCantidadAUnidad, decimalesDeUnidad } from "./visceras.js";
 import { ajustarReferencia, coMovimiento, decimal, fechaSiesa, notasDocumento } from "./siesaEntrada.js";
 import {
@@ -245,7 +246,7 @@ const razonSocialDe = (recepcion) =>
 // ─── La entrada ────────────────────────────────────────────────────────────
 
 /**
- * Arma la ENTRADA (CEA) de una recepción de proveedor.
+ * Arma la ENTRADA (CEA, o DSE según el proveedor) de una recepción de proveedor.
  *
  * Primero vuelve a correr `validarRecepcion` entera: lo que se firmó pudo
  * cambiar de reglas, o una fila se pudo editar a mano en la base. Cualquier error
@@ -262,12 +263,17 @@ const razonSocialDe = (recepcion) =>
  *                                bodega_siesa, codigo_co, fecha_recepcion, y `sede { nombre }`
  * @param {Array}  p.items        renglones de `carnes_proveedor_recepcion_items`
  * @param {number} [p.consecutivo] número propio; por defecto `id × 10 + 4`
- * @param {object} p.config       { tipoDocto, unidadNegocio, decimalesValor } (`DOCUMENTO_CARNES`)
+ * @param {object} p.config       { tipoDocto, unidadNegocio, decimalesValor } (`DOCUMENTO_CARNES`, con el
+ *                                `tipoDocto` del proveedor: CEA o DSE, ver `tipoDoctoDeRecepcion`)
  * @returns {{ payload: object, resumen: object, bloqueos: string[] }}
  */
 export function armarEntradaProveedor({ recepcion, items = [], consecutivo, config = {} }) {
   const base = baseDeProveedor(recepcion);
   const bloqueos = [...base.bloqueos, ...bloqueosDeValidacion(items)];
+
+  // Descuentos o devoluciones en una recepción cuyo proveedor no los permite (sql/052): no sale.
+  const contraConfig = validarRecepcionContraConfig(recepcion, items);
+  if (!contraConfig.ok) bloqueos.push(contraConfig.mensaje);
 
   // El tercero no se configura: es el proveedor. Lo que sí tiene que estar es lo
   // propio del documento.
@@ -355,6 +361,9 @@ export function armarEntradaProveedor({ recepcion, items = [], consecutivo, conf
 export function armarNotaCreditoProveedor({ recepcion, items = [], consecutivo, config = {} }) {
   const base = baseDeProveedor(recepcion);
   const bloqueos = [];
+
+  // Sin devoluciones permitidas la nota crédito NUNCA se arma (sql/052).
+  if (recepcion?.permite_devoluciones === false) bloqueos.push(MENSAJE_SIN_DEVOLUCIONES);
 
   // Primero y con el texto del config: es lo que explica por qué está pendiente.
   const sinConector = bloqueoNotaCreditoProveedor(config);

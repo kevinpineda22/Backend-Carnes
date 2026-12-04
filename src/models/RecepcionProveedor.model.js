@@ -55,6 +55,12 @@ import {
   planearReintento,
   resolverRechazos,
 } from "../shared/guardadoProveedor.js";
+import {
+  COLUMNAS_CONFIG_PROVEEDOR,
+  configDeProveedor,
+  validarCuerpoContraConfig,
+  validarRecepcionContraConfig,
+} from "../shared/configProveedor.js";
 import { validarFacturaParaFinalizar } from "../shared/facturaProveedor.js";
 import { limpiarStorage as limpiarFacturaStorage } from "./FacturaProveedor.model.js";
 import {
@@ -90,6 +96,7 @@ const MIGRACIONES = [
   "sql/029_cortes_adicionales_descuentos.sql",
   "sql/030_grupos_impositivos.sql",
   "sql/036_factura_proveedor.sql",
+  "sql/052_proveedor_configuracion.sql",
 ];
 
 /**
@@ -104,6 +111,7 @@ const CAMPOS_CABECERA = `
   estado, recibido_por, abierto_at, recibidor_nombre, recibidor_otro,
   finalizado_at, siesa_at, observaciones, created_at, updated_at, descuento_pct,
   descuento_pct_proveedor, factura_archivos,
+  tipo_docto, permite_descuentos, permite_devoluciones, plantilla_libre,
   sede:carnes_sedes ( id, codigo_co, nombre )
 `;
 
@@ -382,17 +390,30 @@ async function materializarRenglones(recepcionId, equivalencias, secciones = fal
   return error || null;
 }
 
+/** El descuento con el que nace la recepción: el del proveedor, o 0 si el proveedor no permite descuentos. */
+function descuentoInicial(proveedor) {
+  return configDeProveedor(proveedor).permite_descuentos ? (proveedor.descuento_pct ?? 0) : 0;
+}
+
 /** Reanuda un borrador existente; si quedó sin renglones (falló una apertura anterior) los vuelve a crear. */
 async function reanudar(id, equivalencias, proveedor) {
   const items = await leerItems(id);
+  const config = configDeProveedor(proveedor);
+  if (!items.length && config.plantilla_libre) {
+    // Plantilla libre: no hay renglones que crear. Lo que el recibidor ya tocó
+    // (p. ej. el descuento) no se pisa; los cortes los agrega él.
+    return obtener(id);
+  }
   if (!items.length) {
     // Los renglones se crean con las secciones de HOY del proveedor: el descuento
-    // se refresca en la misma operación para que secciones y descuento no diverjan.
+    // y la configuración se refrescan en la misma operación para que no diverjan.
+    const descuento = descuentoInicial(proveedor);
     const { error: errorDescuento } = await supabase
       .from(TABLE)
       .update({
-        descuento_pct: proveedor.descuento_pct ?? 0,
-        descuento_pct_proveedor: proveedor.descuento_pct ?? 0,
+        descuento_pct: descuento,
+        descuento_pct_proveedor: descuento,
+        ...config,
       })
       .eq("id", id)
       .eq("estado", ESTADOS.BORRADOR);
@@ -447,27 +468,34 @@ export async function abrir({ proveedor_id, factura, qr_token, recibido_por }) {
   // 1. Proveedor activo y con plantilla. Sin plantilla no hay qué recibir.
   const { data: proveedor, error: errorProveedor } = await supabase
     .from("carnes_proveedores")
-    .select("id, nit, sucursal, razon_social, descuento_pct, secciones_despresado")
+    .select(`id, nit, sucursal, razon_social, descuento_pct, secciones_despresado, ${COLUMNAS_CONFIG_PROVEEDOR}`)
     .eq("id", proveedor_id)
     .eq("activo", true)
     .maybeSingle();
   if (errorProveedor) fallo(errorProveedor, "Error al leer el proveedor");
   if (!proveedor) throw createError(404, "Proveedor no encontrado.");
 
-  const { data: equivalencias, error: errorPlantilla } = await supabase
-    .from("carnes_proveedor_equivalencias")
-    .select("id, codigo_item, descripcion_item, unidad, equivalencia, orden")
-    .eq("proveedor_id", proveedor.id)
-    .eq("activo", true)
-    .order("orden")
-    .order("id");
-  if (errorPlantilla) fallo(errorPlantilla, "Error al leer la plantilla");
-  if (!equivalencias?.length) {
-    throw createError(
-      409,
-      "Este proveedor todavía no tiene plantilla de productos. Avisale al administrador.",
-      "PROVEEDOR_SIN_PLANTILLA",
-    );
+  // Un proveedor de plantilla libre no tiene qué leer ni qué exigir: la recepción
+  // nace sin renglones y el recibidor agrega los cortes que llegan.
+  const config = configDeProveedor(proveedor);
+  let equivalencias = [];
+  if (!config.plantilla_libre) {
+    const { data, error: errorPlantilla } = await supabase
+      .from("carnes_proveedor_equivalencias")
+      .select("id, codigo_item, descripcion_item, unidad, equivalencia, orden")
+      .eq("proveedor_id", proveedor.id)
+      .eq("activo", true)
+      .order("orden")
+      .order("id");
+    if (errorPlantilla) fallo(errorPlantilla, "Error al leer la plantilla");
+    equivalencias = data || [];
+    if (!equivalencias.length) {
+      throw createError(
+        409,
+        "Este proveedor todavía no tiene plantilla de productos. Avisale al administrador.",
+        "PROVEEDOR_SIN_PLANTILLA",
+      );
+    }
   }
 
   // 2. QR de la sede. La sede sale del QR: no hay sede tipeada.
@@ -519,10 +547,14 @@ export async function abrir({ proveedor_id, factura, qr_token, recibido_por }) {
         proveedor_sucursal: proveedor.sucursal,
         proveedor_razon_social: proveedor.razon_social,
         // Snapshot: cambiar el descuento del maestro no altera recepciones ya abiertas.
-        descuento_pct: proveedor.descuento_pct ?? 0,
+        // Un proveedor que no permite descuentos nace siempre en 0.
+        descuento_pct: descuentoInicial(proveedor),
         // El descuento por defecto del proveedor, aparte del editable: es al que vuelve
         // el global cuando el recibidor desmarca "Aplicar descuentos".
-        descuento_pct_proveedor: proveedor.descuento_pct ?? 0,
+        descuento_pct_proveedor: descuentoInicial(proveedor),
+        // Foto de la configuración (sql/052): tipo de documento, descuentos, devoluciones
+        // y plantilla libre. Un reintento o una anulación posterior usan esta, no la de hoy.
+        ...config,
         factura: facturaTexto,
         factura_clave: clave,
         sede_id: sede.id,
@@ -621,6 +653,10 @@ async function escribirRenglones(recepcionId, actualizaciones) {
 export async function guardar(id, { editado_por, observaciones, descuento_pct, items: entradas = [] }) {
   const cabecera = await leerCabecera(id);
   if (cabecera.estado !== ESTADOS.BORRADOR) throw errorNoBorrador();
+
+  // El proveedor puede no admitir descuentos ni devoluciones: se rechaza ANTES de escribir nada.
+  const permitido = validarCuerpoContraConfig(configDeProveedor(cabecera), { descuento_pct, items: entradas });
+  if (!permitido.ok) throw createError(permitido.status, permitido.mensaje, permitido.codigo);
 
   const actuales = await leerItems(id);
   const plan = planearGuardado({ items: actuales, entradas, por: editado_por });
@@ -794,6 +830,10 @@ export async function finalizar(id, { recibido_por, recibidor, firma_data, prove
     e.detalle = { errores: validacion.errores, generales: validacion.generales };
     throw e;
   }
+
+  // 2b. Lo guardado tiene que respetar la configuración del proveedor (red de seguridad).
+  const permitido = validarRecepcionContraConfig(cabecera, items);
+  if (!permitido.ok) throw createError(permitido.status, permitido.mensaje, permitido.codigo);
 
   // 3. Recibidor y firma.
   const idListado = idRecibidorListado(recibidor);

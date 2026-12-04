@@ -55,6 +55,7 @@ export const COLUMNAS_LISTA_ADMIN = `
   estado, recibido_por, abierto_at, recibidor_nombre, recibidor_otro,
   finalizado_at, siesa_at, anulado_por, anulado_at, motivo_anulacion,
   created_at, updated_at, descuento_pct,
+  tipo_docto, permite_descuentos, permite_devoluciones, plantilla_libre,
   aprobado_contabilidad_at, aprobado_contabilidad_por,
   observacion_logistica, observacion_logistica_por, observacion_logistica_at,
   factura_archivos,

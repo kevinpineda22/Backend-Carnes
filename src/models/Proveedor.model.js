@@ -11,6 +11,7 @@ import {
   planearEquivalenciaAdicional,
   validarFormaFilas,
 } from "../shared/plantillaProveedor.js";
+import { COLUMNAS_CONFIG_PROVEEDOR, cambiosDeConfig, configDeProveedor } from "../shared/configProveedor.js";
 import * as CatalogoModel from "./Catalogo.model.js";
 
 /* =============================================
@@ -23,13 +24,14 @@ import * as CatalogoModel from "./Catalogo.model.js";
    vez de un 500 opaco.
    ============================================= */
 
-const MIGRACIONES = ["sql/022_proveedores.sql"];
+const MIGRACIONES = ["sql/022_proveedores.sql", "sql/052_proveedor_configuracion.sql"];
 
 /**
  * Lo que el front necesita de un proveedor. `desc_sucursal` y las fechas no
- * viajan: el selector solo muestra razón social y NIT.
+ * viajan: el selector solo muestra razón social y NIT, más la configuración
+ * por proveedor (sql/052): tipo de documento, descuentos, devoluciones y plantilla libre.
  */
-const CAMPOS_PROVEEDOR = "id, nit, sucursal, razon_social";
+const CAMPOS_PROVEEDOR = `id, nit, sucursal, razon_social, ${COLUMNAS_CONFIG_PROVEEDOR}`;
 
 /** Columnas de una fila de plantilla que ve el recibidor. */
 const CAMPOS_EQUIVALENCIA = "id, codigo_item, descripcion_item, unidad, equivalencia, orden";
@@ -37,9 +39,9 @@ const CAMPOS_EQUIVALENCIA = "id, codigo_item, descripcion_item, unidad, equivale
 /**
  * Proveedores activos, por razón social.
  *
- * Con `conPlantilla` solo los que tienen al menos una equivalencia ACTIVA: es el
- * selector del recibidor, y un proveedor sin plantilla no tiene qué recibir
- * (abrir la factura fallaría). Sin la bandera salen todos, con su conteo (puede
+ * Con `conPlantilla` solo los que tienen al menos una equivalencia ACTIVA, o los de
+ * plantilla libre (que no la necesitan): es el selector del recibidor, y un proveedor
+ * sin plantilla no tiene qué recibir (abrir la factura fallaría). Sin la bandera salen todos, con su conteo (puede
  * ser 0) — es lo que va a necesitar el admin para ver a quién le falta cargar la
  * plantilla.
  *
@@ -58,7 +60,68 @@ export async function listar({ conPlantilla = false } = {}) {
     .order("id");
   if (error) fallarSiFaltaMigracion(error, "Error al leer los proveedores", MIGRACIONES);
   const proveedores = formatearProveedores(data || []);
-  return conPlantilla ? proveedores.filter((p) => p.equivalencias_activas > 0) : proveedores;
+  return conPlantilla
+    ? proveedores.filter((p) => p.equivalencias_activas > 0 || p.plantilla_libre)
+    : proveedores;
+}
+
+/* =============================================
+   Alta y edición del proveedor desde el admin
+   (POST /proveedores y PATCH /proveedores/:id).
+
+   El NIT y la sucursal identifican al tercero en SIESA: se escriben al crear y no
+   se editan (un NIT mal escrito se corrige dando de baja y creando de nuevo). Lo
+   editable es la razón social, la configuración (sql/052) y `activo`. La
+   configuración rige las recepciones que se abran DESPUÉS: las ya abiertas
+   conservan la foto con la que nacieron.
+   ============================================= */
+
+const SUCURSAL_DEFECTO = "001";
+
+/**
+ * Crea un proveedor. 409 si ya existe el NIT con esa sucursal.
+ * @returns {Promise<object>} la fila creada (con su configuración)
+ */
+export async function crear({ nit, sucursal = SUCURSAL_DEFECTO, razon_social, por, ...config }) {
+  const fila = {
+    nit,
+    sucursal,
+    razon_social,
+    activo: true,
+    ...configDeProveedor(config),
+  };
+  const { data, error } = await supabase.from("carnes_proveedores").insert(fila).select(CAMPOS_PROVEEDOR).single();
+  if (error?.code === "23505") {
+    throw createError(409, "Ya existe un proveedor con ese NIT y sucursal.", "PROVEEDOR_YA_EXISTE");
+  }
+  if (error) fallarSiFaltaMigracion(error, "No se pudo crear el proveedor", MIGRACIONES);
+  console.log(
+    `➕ Proveedor #${data.id} (${nit}/${sucursal}) creado por ${por}: tipo ${data.tipo_docto}, ` +
+      `descuentos ${data.permite_descuentos}, devoluciones ${data.permite_devoluciones}, libre ${data.plantilla_libre}`,
+  );
+  return data;
+}
+
+/**
+ * Edita razón social, configuración y/o `activo` de un proveedor. 404 si no existe.
+ * Solo se escribe lo que vino en el cuerpo.
+ * @returns {Promise<object>} la fila resultante
+ */
+export async function actualizar(id, { razon_social, activo, por, ...config }) {
+  const cambios = cambiosDeConfig(config);
+  if (razon_social !== undefined) cambios.razon_social = razon_social;
+  if (activo !== undefined) cambios.activo = activo;
+
+  const { data, error } = await supabase
+    .from("carnes_proveedores")
+    .update(cambios)
+    .eq("id", id)
+    .select(CAMPOS_PROVEEDOR)
+    .maybeSingle();
+  if (error) fallarSiFaltaMigracion(error, "No se pudo actualizar el proveedor", MIGRACIONES);
+  if (!data) throw createError(404, "Proveedor no encontrado.");
+  console.log(`✏️ Proveedor #${id} editado por ${por}: ${Object.keys(cambios).join(", ")}`);
+  return data;
 }
 
 /**

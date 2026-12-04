@@ -6,6 +6,16 @@ import { requireAdminCarnes } from "../middleware/authCarnes.js";
 const router = Router();
 
 router.get("/", validators.listarProveedores, ProveedoresController.listar);
+// Alta y edición del proveedor (con su configuración: tipo de documento, descuentos, devoluciones,
+// plantilla libre). Del admin; el NIT y la sucursal no se editan.
+router.post("/", requireAdminCarnes, validators.crearProveedor, ProveedoresController.crear);
+router.patch(
+  "/:id",
+  requireAdminCarnes,
+  validators.idParam,
+  validators.actualizarProveedor,
+  ProveedoresController.actualizar,
+);
 // Búsqueda en el catálogo de cortes para "Agregar corte" de la plantilla. ANTES de
 // "/:id/...": "catalogo-cortes" no es un id. El recibidor tiene su propia ruta
 // (recepcionesProveedor.routes.js) con el mismo controlador.

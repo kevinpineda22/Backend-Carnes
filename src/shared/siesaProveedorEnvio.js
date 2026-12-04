@@ -28,6 +28,7 @@
 import { ESTADOS } from "./estadosProveedor.js";
 import { debeEnviarEntrada } from "./finalizarProveedor.js";
 import { TIPO_ENVIO_PROVEEDOR } from "./siesaProveedor.js";
+import { MENSAJE_SIN_DEVOLUCIONES } from "./configProveedor.js";
 
 export const TIPOS_ENVIO_PROVEEDOR = Object.values(TIPO_ENVIO_PROVEEDOR);
 
@@ -210,7 +211,19 @@ export function decidirReintentoEntrada({ estado, envios = [], activo }) {
  * @param {string[]} [p.bloqueos] los del armador, más los de credenciales
  * @param {boolean}  [p.manual]   true = lo pidió el admin (reintenta tras un error)
  */
-export function decidirNotaCredito({ estado, items = [], envios = [], activo, bloqueos = [], manual = false }) {
+export function decidirNotaCredito({
+  estado,
+  items = [],
+  envios = [],
+  activo,
+  bloqueos = [],
+  manual = false,
+  permiteDevoluciones = true,
+}) {
+  // Un proveedor sin devoluciones (sql/052) nunca tiene nota crédito, aunque una fila a mano diga otra cosa.
+  if (permiteDevoluciones === false) {
+    return { accion: "no_requerida", estado: "no_requerida", motivo: MENSAJE_SIN_DEVOLUCIONES };
+  }
   if (!hayDevoluciones(items)) {
     return { accion: "no_requerida", estado: "no_requerida", motivo: "La recepción no tiene productos devueltos." };
   }

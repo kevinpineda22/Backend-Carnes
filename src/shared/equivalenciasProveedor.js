@@ -31,6 +31,7 @@
    ============================================= */
 
 import { normalizarUnidad, unidadValida, UNIDADES_VALIDAS } from "./proveedorValores.js";
+import { configDeProveedor } from "./configProveedor.js";
 
 /**
  * Cuántas filas se le piden a SheetJS (`sheetRows`). Sin tope, la hoja de Nutresa
@@ -475,6 +476,8 @@ export function formatearProveedores(filas = []) {
     nit: f.nit,
     sucursal: f.sucursal,
     razon_social: f.razon_social,
+    // Configuración por proveedor (sql/052); sin las columnas, los valores de un proveedor normal.
+    ...configDeProveedor(f),
     equivalencias_activas: Number(f.carnes_proveedor_equivalencias?.[0]?.count ?? 0),
   }));
 }

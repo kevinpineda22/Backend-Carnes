@@ -683,3 +683,41 @@ test("armarEntradaProveedor: los bloqueos nombran la sección del renglón", () 
   const sinSeccion = armar({ items: [{ ...KILOS, unidad: "LB" }] }).bloqueos;
   assert.ok(sinSeccion.some((b) => b.includes("Molida") && !/despresar/i.test(b)), sinSeccion.join(" | "));
 });
+
+// ─── Configuración por proveedor (sql/052) ──────────────────────────────────
+
+test("entrada DSE: el MISMO conector, solo cambia TIPO_DOCTO (cabecera y movimientos)", () => {
+  const dse = armar({ config: { ...CONFIG, tipoDocto: "DSE" } });
+  const cea = armar();
+  assert.deepEqual(dse.bloqueos, []);
+  assert.equal(dse.payload.Documentos[0].TIPO_DOCTO, "DSE");
+  for (const m of dse.payload.Movimientos) assert.equal(m.TIPO_DOCTO, "DSE");
+  assert.equal(cea.payload.Documentos[0].TIPO_DOCTO, "CEA");
+  // Todo lo demás es idéntico: no se toca el conector ni el consecutivo.
+  const sinTipo = (p) => JSON.parse(JSON.stringify(p, (k, v) => (k === "TIPO_DOCTO" ? undefined : v)));
+  assert.deepEqual(sinTipo(dse.payload), sinTipo(cea.payload));
+});
+
+test("entrada: un proveedor sin descuentos con un descuento guardado BLOQUEA (nunca viaja a SIESA)", () => {
+  const r = armar({ recepcion: { ...RECEPCION, permite_descuentos: false, descuento_pct: 5 } });
+  assert.ok(r.bloqueos.some((b) => /no permite descuentos/.test(b)), r.bloqueos.join("|"));
+  const sinDescuento = armar({ recepcion: { ...RECEPCION, permite_descuentos: false, descuento_pct: 0 } });
+  assert.deepEqual(sinDescuento.bloqueos, []);
+});
+
+test("entrada: un proveedor sin devoluciones con una devolución guardada BLOQUEA", () => {
+  const r = armar({ recepcion: { ...RECEPCION, permite_devoluciones: false } });
+  assert.ok(r.bloqueos.some((b) => /no permite devoluciones/.test(b)), r.bloqueos.join("|"));
+  const limpia = armar({
+    recepcion: { ...RECEPCION, permite_devoluciones: false },
+    items: [{ ...KILOS, cantidad_devuelta: 0 }, UNIDADES],
+  });
+  assert.deepEqual(limpia.bloqueos, []);
+});
+
+test("nota crédito: con permite_devoluciones en false NUNCA se arma", () => {
+  const r = armarNC({ recepcion: { ...RECEPCION, permite_devoluciones: false } });
+  assert.ok(r.bloqueos.some((b) => /no permite devoluciones/.test(b)), r.bloqueos.join("|"));
+  // Con la configuración normal sale como siempre.
+  assert.deepEqual(armarNC().bloqueos, []);
+});

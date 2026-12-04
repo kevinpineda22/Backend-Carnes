@@ -60,6 +60,7 @@ const MIGRACIONES = [
   "sql/032_aprobacion_contabilidad.sql",
   "sql/034_observacion_logistica.sql",
   "sql/036_factura_proveedor.sql",
+  "sql/052_proveedor_configuracion.sql",
 ];
 
 /** Igual que en `RecepcionProveedor.model.js`: un deadlock es un 409 que se reintenta, no un 500. */

@@ -3,6 +3,7 @@ import { siesaActivo, parsearPisoVisceras } from "../config/siesa.js";
 import { esMigracionFaltante } from "../shared/migraciones.js";
 import { ESTADOS } from "../shared/estadosProveedor.js";
 import { TIPO_ENVIO_PROVEEDOR } from "../shared/siesaProveedor.js";
+import { tipoDoctoDeRecepcion } from "../shared/configProveedor.js";
 import { sendEmail, destinatariosSiesaProveedores } from "./email.service.js";
 
 
@@ -60,7 +61,7 @@ export const MOTIVOS = {
 const COLUMNAS_RECEPCION =
   "id, estado, proveedor_razon_social, proveedor_nit, proveedor_sucursal, factura, factura_siesa, " +
   "bodega_siesa, codigo_co, fecha_recepcion, finalizado_at, recibido_por, recibidor_nombre, " +
-  "sede:carnes_sedes ( nombre, codigo_co )";
+  "tipo_docto, sede:carnes_sedes ( nombre, codigo_co )";
 
 let avisoPisoEmitido = false;
 /** Solo para los tests. */
@@ -210,7 +211,7 @@ const TITULO_MOTIVO = {
  * @param {{recepcion: object, motivo: string, detalle: string, documento?: string, panel?: string}} p
  */
 export function armarCorreoAlerta({ recepcion, motivo, detalle, documento, esNota = false, panel }) {
-  documento ??= esNota ? "Nota crédito" : "Entrada CEA";
+  documento ??= esNota ? "Nota crédito" : `Entrada ${tipoDoctoDeRecepcion(recepcion)}`;
   const titulo = esNota ? "Nota crédito de proveedor sin subir a SIESA" : "Recepción de proveedor sin subir a SIESA";
   const proveedor = recepcion.proveedor_razon_social || "Proveedor";
   const sede = recepcion.sede?.nombre || `Sede ${recepcion.sede_id ?? "—"}`;

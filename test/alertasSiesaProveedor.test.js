@@ -681,3 +681,10 @@ test("despacharAlertaEnvioProveedor: sin waitUntil corre suelto y nunca lanza, a
   await assert.doesNotReject(despacharAlertaEnvioProveedor(envio(3, "error"), { ...deps(), waitUntil: async () => { throw new Error("sin vercel"); } }));
   await esperarAlertasPendientes();
 });
+
+test("correo: la entrada se nombra con el tipo de documento de la recepción (DSE o CEA)", () => {
+  const dse = armarCorreoAlerta({ recepcion: recepcion(7, { tipo_docto: "DSE" }), motivo: MOTIVOS.ERROR, detalle: "x" });
+  assert.ok(dse.html.includes("Entrada DSE"));
+  const cea = armarCorreoAlerta({ recepcion: recepcion(7), motivo: MOTIVOS.ERROR, detalle: "x" });
+  assert.ok(cea.html.includes("Entrada CEA"));
+});

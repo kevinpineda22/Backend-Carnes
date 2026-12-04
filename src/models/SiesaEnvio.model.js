@@ -121,6 +121,7 @@ import {
   siesaDeEnvios,
   siesaDeFila,
 } from "../shared/siesaProveedorEnvio.js";
+import { configDeProveedor, tipoDoctoDeRecepcion } from "../shared/configProveedor.js";
 import { ESTADOS as ESTADOS_PROVEEDOR, puedeEnviarASiesa } from "../shared/estadosProveedor.js";
 import { marcarResolvibles } from "../shared/adminProveedor.js";
 import {
@@ -191,6 +192,7 @@ const MIGRACIONES_PROVEEDOR = [
   "sql/022_proveedores.sql",
   ARCHIVO_SQL_PROVEEDOR,
   "sql/028_proveedor_descuento_secciones.sql",
+  "sql/052_proveedor_configuracion.sql",
 ];
 
 /**
@@ -3978,7 +3980,8 @@ const TABLA_ITEMS_PROVEEDOR = "carnes_proveedor_recepcion_items";
 const COLUMNAS_RECEPCION_PROVEEDOR =
   "id, proveedor_id, proveedor_nit, proveedor_sucursal, proveedor_razon_social, " +
   "factura, factura_siesa, sede_id, bodega_siesa, codigo_co, fecha_recepcion, " +
-  "estado, recibido_por, finalizado_at, siesa_at, descuento_pct, sede:carnes_sedes ( id, codigo_co, nombre )";
+  "estado, recibido_por, finalizado_at, siesa_at, descuento_pct, " +
+  "tipo_docto, permite_descuentos, permite_devoluciones, sede:carnes_sedes ( id, codigo_co, nombre )";
 
 /** Los envíos SIN `payload` ni `respuesta` (pesan): para decidir y para el detalle. */
 const COLUMNAS_ENVIO_PROVEEDOR =
@@ -4057,9 +4060,10 @@ async function mandarEntrada(recepcion, por) {
   const armado = armarEntradaProveedor({
     recepcion,
     items: recepcion.items,
-    // El tercero es el proveedor; de la config solo salen tipo de documento y
-    // unidad de negocio. `DOCUMENTO_CARNES` es el mismo conector 256783 de Talleres.
-    config: DOCUMENTO_CARNES,
+    // El tercero es el proveedor; de la config salen la unidad de negocio y los
+    // decimales. `DOCUMENTO_CARNES` es el mismo conector 256783 de Talleres: lo único que
+    // cambia por proveedor es el TIPO de documento (CEA o DSE, foto de la recepción).
+    config: { ...DOCUMENTO_CARNES, tipoDocto: tipoDoctoDeRecepcion(recepcion) },
   });
   return registrarYEnviar({
     armado,
@@ -4142,6 +4146,7 @@ async function alQuedarOkLaEntrada(recepcion, por) {
 }
 
 const hayDevolucionesDe = (recepcion) =>
+  configDeProveedor(recepcion).permite_devoluciones &&
   (recepcion.items || []).some((i) => Number(i.cantidad) > 0 && Number(i.cantidad_devuelta) > 0);
 
 // ─── Entrada ───────────────────────────────────────────────────────────────
@@ -4329,6 +4334,7 @@ async function evaluarNotaCredito(recepcion, envios, { manual = false } = {}) {
   const decision = decidirNotaCredito({
     estado: recepcion.estado,
     items: recepcion.items,
+    permiteDevoluciones: configDeProveedor(recepcion).permite_devoluciones,
     envios,
     activo: siesaActivo(),
     bloqueos,

@@ -22,6 +22,36 @@ export async function listar(req, res, next) {
 }
 
 /**
+ * POST /api/proveedores
+ * Body: { por(correo), nit, sucursal?('001'), razon_social, tipo_docto?('CEA'|'DSE'),
+ *         permite_descuentos?, permite_devoluciones?, plantilla_libre? }
+ * Crea un proveedor activo. 201 con la fila; 409 PROVEEDOR_YA_EXISTE si el NIT y la sucursal ya existen.
+ */
+export async function crear(req, res, next) {
+  try {
+    const cuerpo = conQuienHace(req, req.body, "por");
+    res.status(201).json({ ok: true, data: await ProveedorModel.crear(cuerpo) });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
+ * PATCH /api/proveedores/:id
+ * Body: { por(correo), razon_social?, tipo_docto?, permite_descuentos?, permite_devoluciones?,
+ *         plantilla_libre?, activo? } (al menos un campo)
+ * El NIT y la sucursal no se editan. Rige para las recepciones que se abran después.
+ */
+export async function actualizar(req, res, next) {
+  try {
+    const cuerpo = conQuienHace(req, req.body, "por");
+    res.json({ ok: true, data: await ProveedorModel.actualizar(req.datosValidados.id, cuerpo) });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/**
  * GET /api/proveedores/:id/plantilla
  * Las equivalencias activas del proveedor, en el orden de su hoja. 404 si el
  * proveedor no existe o está dado de baja.

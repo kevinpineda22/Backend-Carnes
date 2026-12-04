@@ -544,3 +544,12 @@ test("reintentarSiesaProveedor: pide el correo de quien reintenta", () => {
     assert.equal(error.statusCode, 400);
   }
 });
+
+test("nota crédito: un proveedor sin devoluciones nunca la requiere, aunque haya renglones devueltos", () => {
+  const d = decidirNotaCredito({ ...BASE_NC, permiteDevoluciones: false });
+  assert.equal(d.accion, "no_requerida");
+  assert.equal(notaCreditoParaFront(d).requerida, false);
+  assert.equal(rechazoDeNotaCredito(d).codigo, "SIN_DEVOLUCIONES");
+  assert.equal(decidirNotaCredito({ ...BASE_NC, permiteDevoluciones: true }).accion, "enviar");
+  assert.equal(decidirNotaCredito(BASE_NC).accion, "enviar", "sin el dato es un proveedor normal");
+});

@@ -16,6 +16,7 @@ import {
   TOPE_FILAS_CARGA,
 } from "../shared/plantillaProveedor.js";
 import { LIMITES as LIMITES_PLANTILLA, normalizarEquivalencia } from "../shared/equivalenciasProveedor.js";
+import { TIPOS_DOCTO_PROVEEDOR } from "../shared/configProveedor.js";
 
 /* =============================================
    Validación de entrada con zod.
@@ -305,6 +306,68 @@ const listarProveedoresQuerySchema = z.object({
     })
     .optional(),
 });
+
+// ─── Proveedor: alta y edición desde el admin (sql/052) ────────────────────
+
+/** CEA o DSE, sin importar mayúsculas ni espacios. */
+const tipoDoctoProveedor = z.preprocess(
+  (v) => (typeof v === "string" ? v.trim().toUpperCase() : v),
+  z.enum(TIPOS_DOCTO_PROVEEDOR, {
+    errorMap: () => ({ message: `El tipo de documento debe ser ${TIPOS_DOCTO_PROVEEDOR.join(" o ")}.` }),
+  }),
+);
+
+const opcionBooleana = (mensaje) => z.boolean({ required_error: mensaje, invalid_type_error: mensaje });
+
+const razonSocialProveedor = z
+  .string({ required_error: "Falta la razón social.", invalid_type_error: "La razón social no es válida." })
+  .trim()
+  .min(1, "Falta la razón social.")
+  .max(160, "La razón social admite hasta 160 caracteres.");
+
+const crearProveedorSchema = z.object({
+  por: correo("El correo de quien crea el proveedor no es válido."),
+  // El NIT del tercero en SIESA (hasta 15 caracteres; p. ej. "PVARIOS-CARNES"). Sin espacios: la base exige que venga recortado.
+  nit: z
+    .string({ required_error: "Falta el NIT.", invalid_type_error: "El NIT no es válido." })
+    .trim()
+    .min(1, "Falta el NIT.")
+    .max(15, "El NIT admite hasta 15 caracteres.")
+    .regex(/^[A-Za-z0-9._-]+$/, "El NIT solo admite letras, números, punto, guion y guion bajo."),
+  sucursal: z
+    .string({ invalid_type_error: "La sucursal no es válida." })
+    .trim()
+    .regex(/^[A-Za-z0-9]{1,3}$/, "La sucursal admite hasta 3 letras o números.")
+    .default("001"),
+  razon_social: razonSocialProveedor,
+  tipo_docto: tipoDoctoProveedor.default("CEA"),
+  permite_descuentos: opcionBooleana("Permite descuentos debe ser verdadero o falso.").default(true),
+  permite_devoluciones: opcionBooleana("Permite devoluciones debe ser verdadero o falso.").default(true),
+  plantilla_libre: opcionBooleana("Plantilla libre debe ser verdadero o falso.").default(false),
+});
+
+const CAMPOS_EDITABLES_PROVEEDOR = [
+  "razon_social",
+  "tipo_docto",
+  "permite_descuentos",
+  "permite_devoluciones",
+  "plantilla_libre",
+  "activo",
+];
+
+const actualizarProveedorSchema = z
+  .object({
+    por: correo("El correo de quien edita el proveedor no es válido."),
+    razon_social: razonSocialProveedor.optional(),
+    tipo_docto: tipoDoctoProveedor.optional(),
+    permite_descuentos: opcionBooleana("Permite descuentos debe ser verdadero o falso.").optional(),
+    permite_devoluciones: opcionBooleana("Permite devoluciones debe ser verdadero o falso.").optional(),
+    plantilla_libre: opcionBooleana("Plantilla libre debe ser verdadero o falso.").optional(),
+    activo: opcionBooleana("Activo debe ser verdadero o falso.").optional(),
+  })
+  .refine((c) => CAMPOS_EDITABLES_PROVEEDOR.some((k) => c[k] !== undefined), {
+    message: "No hay nada que cambiar.",
+  });
 
 // ─── Plantilla de un proveedor: carga desde el admin ───────────────────────
 
@@ -952,6 +1015,8 @@ export const validators = {
 
   listarProveedores: validar(listarProveedoresQuerySchema, "query"),
   idParam: validar(idParamSchema, "params"),
+  crearProveedor: validar(crearProveedorSchema),
+  actualizarProveedor: validar(actualizarProveedorSchema),
   cargarPlantillaProveedor: validar(cargarPlantillaProveedorSchema),
   buscarCortes: validar(buscarCortesQuerySchema, "query"),
   agregarCorteProveedor: validar(agregarCorteProveedorSchema),

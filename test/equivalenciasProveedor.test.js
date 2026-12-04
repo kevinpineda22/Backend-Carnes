@@ -476,7 +476,24 @@ test("formatearProveedores aplana el conteo embebido y cubre el caso sin filas",
     { id: 3, nit: "1", sucursal: "001", razon_social: "SIN RELACION" },
   ]);
   assert.deepEqual(r.map((p) => p.equivalencias_activas), [36, 0, 0]);
-  assert.deepEqual(Object.keys(r[0]), ["id", "nit", "sucursal", "razon_social", "equivalencias_activas"]);
+  assert.deepEqual(Object.keys(r[0]), [
+    "id", "nit", "sucursal", "razon_social",
+    "tipo_docto", "permite_descuentos", "permite_devoluciones", "plantilla_libre",
+    "equivalencias_activas",
+  ]);
+  // Sin las columnas de sql/052, un proveedor normal; con ellas, tal cual.
+  assert.deepEqual(
+    [r[0].tipo_docto, r[0].permite_descuentos, r[0].permite_devoluciones, r[0].plantilla_libre],
+    ["CEA", true, true, false],
+  );
+  const [libre] = formatearProveedores([
+    { id: 9, nit: "PVARIOS-CARNES", sucursal: "001", razon_social: "PVARIOS-CARNES", tipo_docto: "DSE",
+      permite_descuentos: false, permite_devoluciones: false, plantilla_libre: true },
+  ]);
+  assert.deepEqual(
+    [libre.tipo_docto, libre.permite_descuentos, libre.permite_devoluciones, libre.plantilla_libre],
+    ["DSE", false, false, true],
+  );
   assert.deepEqual(formatearProveedores(), []);
 });
 
