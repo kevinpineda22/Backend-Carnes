@@ -343,6 +343,21 @@ test("armado_invalido se reevalúa una vez por corrida SOLO por el admin: vuelve
   assert.equal(rpcDe("carnes_preliq_transicionar_sede").length, 0);
 });
 
+test("utilidad_negativa heredada se reevalúa también en corridas automáticas: vuelve a vinculada, se recostea y se envía", async () => {
+  tablas.carnes_preliquidaciones = [liquidada({ orden_version: 6 })];
+  tablas.carnes_preliquidacion_sedes = [
+    sede({ id: 11, recepcion_id: 101, animales: 10, orden: 1, estado: "bloqueada", motivo_bloqueo: "utilidad_negativa" }),
+  ];
+  tablas.carnes_recepcion_items[0].costo_base = "30000";
+  const corrida = { id: 90, resumen: { reevaluadas: [] } };
+  await procesar({ corrida, origen: "sweep" });
+  const t = rpcDe("carnes_preliq_transicionar_sede");
+  assert.equal(t[0].args.p_desde, "bloqueada");
+  assert.equal(t[0].args.p_hacia, "vinculada");
+  assert.deepEqual(corrida.resumen.reevaluadas, [11]);
+  assert.equal(rpcDe("carnes_preliq_congelar_sede").length, 1);
+});
+
 test("JD S2: una corrida automática deja intacta la sede armado_invalido: sin transición, sin envío, sin alerta", async () => {
   tablas.carnes_preliquidaciones = [liquidada({ orden_version: 6 })];
   tablas.carnes_preliquidacion_sedes = [

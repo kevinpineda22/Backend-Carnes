@@ -154,15 +154,40 @@ test("C-S5: servicio de compra negativo también redondea hacia afuera del cero"
   assert.equal(r.servicioCompraCent, -2n);
 });
 
-test("C-S7: utilidad negativa bloquea con utilidad_negativa", () => {
+test("C-S7: utilidad negativa por sede (cerdo) NO bloquea: servicio de compra negativo", () => {
   const r = costearSede({
     items: ITEMS_RES,
     gastoSedeCent: COSTO_TEORICO_RES_CENT + 1_00n, // gasto mayor al costo teórico
-    especie: "res",
+    especie: "cerdo",
   });
   assert.equal(r.utilidadCent, -1_00n);
-  assert.equal(r.bloqueos.length, 1);
-  assert.equal(r.bloqueos[0].motivo, "utilidad_negativa");
+  assert.equal(r.servicioCompraCent, -50n);
+  assert.deepEqual(r.bloqueos, []);
+  assert.equal(r.plan.servicio_compra, "-0.50");
+});
+
+// Techo de seguridad: costo real = (T + G - aporte)/2; bloquea solo si costo real > 2T.
+// Con items X (T = 1.000,00 = 100000c) y aporte 0: costo real = 2T = 200000c  <=>  G = 3T = 300000c.
+test("techo 2x: en el límite exacto (costo real = 2x teórico) pasa; un centavo-par más bloquea con costeo_invalido", () => {
+  const items = [{ codigo_item: "X", costo_base: 10, cantidad: 100 }];
+  const justo = costearSede({ items, gastoSedeCent: 300_000n, especie: "cerdo" });
+  assert.equal(justo.utilidadCent, -200_000n);
+  assert.equal(justo.servicioCompraCent, -100_000n);
+  assert.deepEqual(justo.bloqueos, []);
+  const debajo = costearSede({ items, gastoSedeCent: 299_998n, especie: "cerdo" });
+  assert.deepEqual(debajo.bloqueos, []);
+  const encima = costearSede({ items, gastoSedeCent: 300_002n, especie: "cerdo" });
+  assert.equal(encima.bloqueos.length, 1);
+  assert.equal(encima.bloqueos[0].motivo, "costeo_invalido");
+  assert.match(encima.bloqueos[0].detalle, /doble del precio de lista/);
+});
+
+test("techo 2x: no aplica a res en modo global ni a una pérdida normal de cerdo", () => {
+  const items = [{ codigo_item: "X", costo_base: 10, cantidad: 100 }];
+  const global = costearSede({ items, gastoSedeCent: 900_000n, especie: "res", servicioCompraCent: 10_000n });
+  assert.equal(global.bloqueos.some((b) => b.motivo === "costeo_invalido"), false);
+  const normal = costearSede({ items, gastoSedeCent: 150_000n, especie: "cerdo" });
+  assert.deepEqual(normal.bloqueos, []);
 });
 
 test("C-S8: utilidad cero no bloquea y el servicio de compra es 0", () => {

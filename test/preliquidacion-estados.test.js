@@ -195,8 +195,9 @@ for (const motivo of ["servicio_cero", "armado_invalido", "costeo_invalido"]) {
   });
 }
 
-test("corregida no aplica a excede_animales ni utilidad_negativa (esas pasan por el costeo)", () => {
-  for (const motivoBloqueo of ["excede_animales", "utilidad_negativa"]) {
+test("corregida acepta utilidad_negativa (reevaluación) pero no excede_animales", () => {
+  assert.equal(transicionSede("bloqueada", "corregida", { motivoBloqueo: "utilidad_negativa" }).estado, "vinculada");
+  for (const motivoBloqueo of ["excede_animales"]) {
     assert.throws(() => transicionSede("bloqueada", "corregida", { motivoBloqueo }), /transición inválida/);
   }
 });

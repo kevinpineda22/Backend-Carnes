@@ -2642,7 +2642,7 @@ export async function procesarPreliquidacion(id, opciones = {}) {
         }
         exigirOk(respuesta);
         resumen.congeladas += 1;
-        await avisarUtilidadNegativa({ sede, costeo, calculo, encolar, log });
+        if (!costeo.bloqueos.length) await avisarUtilidadNegativa({ sede, costeo, calculo, encolar, log });
         detalleSede(sede.id).recosteo = transicion.estado;
         if (transicion.campos?.motivo_bloqueo) detalleSede(sede.id).motivo_bloqueo = transicion.campos.motivo_bloqueo;
         if (transicion.estado === "bloqueada") resumen.bloqueadas += 1;
@@ -2999,6 +2999,7 @@ async function recostearParaRecalcular(sede, { calculo, contexto, siesaEncendido
       return { sede_id: sede.id, recosteo: respuesta.resultado };
     }
     exigirOk(respuesta);
+    if (!costeo.bloqueos.length) await avisarUtilidadNegativa({ sede, costeo, calculo, encolar, log });
     await encolarAlertas(transicion, {
       encolar,
       preliquidacionId: sede.preliquidacion_id,

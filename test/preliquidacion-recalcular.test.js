@@ -325,6 +325,42 @@ test("recosteo: una sede en desborde sin liberar sigue bloqueada y no se toca", 
   assert.equal(r.recosteo.find((x) => x.sede_id === 11), undefined);
 });
 
+test("cerdo: una sede bloqueada(utilidad_negativa) heredada se recostea, se libera con servicio negativo y avisa", async () => {
+  escenario({ estado: "bloqueada", extra: { motivo_bloqueo: "utilidad_negativa", gasto_sede: "600000.00" }, costoBase: "4000", cab: { especie: "cerdo" } });
+  tablas.carnes_recepciones.forEach((r) => { r.especie = "cerdo"; });
+  await recalcular({}, null);
+  const [congelar] = rpcDe("carnes_preliq_congelar_sede").filter((r) => r.args.p_sede_id === 11);
+  assert.equal(congelar.args.p_plan.desde, "bloqueada");
+  assert.equal(congelar.args.p_plan.hacia, "lista_para_enviar");
+  assert.ok(Number(congelar.args.p_plan.utilidad) < 0);
+  assert.ok(Number(congelar.args.p_plan.servicio_compra) < 0);
+  assert.equal(estadoDe(11), "lista_para_enviar");
+  assert.equal(tablas.carnes_preliquidacion_sedes[0].motivo_bloqueo, null);
+  const avisos = alertas.filter((a) => a.evento === "utilidad_negativa_aviso" && a.sedeId === 11);
+  assert.equal(avisos.length, 1);
+  assert.equal(avisos[0].ocurrencia, 0);
+  assert.equal(alertas.some((a) => a.evento === "utilidad_negativa"), false);
+});
+
+test("cerdo: pérdida sobre el techo 2x bloquea (costeo_invalido); corregido el gasto, recalcular la libera", async () => {
+  escenario({ estado: "bloqueada", extra: { motivo_bloqueo: "costeo_invalido", gasto_sede: "600000.00" }, costoBase: "100", cab: { especie: "cerdo" } });
+  tablas.carnes_recepciones.forEach((r) => { r.especie = "cerdo"; });
+  await recalcular({}, null);
+  assert.equal(estadoDe(11), "bloqueada");
+  assert.equal(tablas.carnes_preliquidacion_sedes[0].motivo_bloqueo, "costeo_invalido");
+  tablas.carnes_recepcion_items[0].costo_base = "4000"; // gasto corregido: pérdida normal
+  await recalcular({}, null);
+  assert.equal(estadoDe(11), "calculada");
+});
+
+test("cerdo: costeo_invalido con utilidad negativa bloquea y NO encola utilidad_negativa_aviso", async () => {
+  escenario({ estado: "calculada", costoBase: "100", cab: { especie: "cerdo", gasto_total_aplicado: "-99999999.00" }, extra: { gasto_sede: null } });
+  tablas.carnes_recepciones.forEach((r) => { r.especie = "cerdo"; });
+  tablas.carnes_preliquidacion_sedes[0].gasto_sede = null;
+  await recalcular({}, null);
+  assert.equal(alertas.some((a) => a.evento === "utilidad_negativa_aviso"), false);
+});
+
 // ─── Escenarios F ──────────────────────────────────────────────────────────
 
 test("F-S1: antes de enviar, el recálculo recostea la sede sin ningún tráfico a SIESA", async () => {

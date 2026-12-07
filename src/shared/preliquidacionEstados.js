@@ -53,6 +53,8 @@ export const MOTIVOS_BLOQUEO = Object.freeze([
 const MOTIVOS_COSTEO = ["utilidad_negativa", "costeo_invalido", "armado_invalido", "servicio_cero"];
 /** Motivos que se corrigen volviendo a `vinculada` (R13). */
 const MOTIVOS_CORREGIBLES = ["servicio_cero", "armado_invalido", "costeo_invalido"];
+/** `corregida` además acepta `utilidad_negativa` (ya no bloquea): la reevaluación la devuelve a `vinculada`. */
+const MOTIVOS_CORREGIDA = [...MOTIVOS_CORREGIBLES, "utilidad_negativa"];
 
 const LIMITE_INTENTOS = 3;
 
@@ -169,7 +171,7 @@ const PARTE_A = {
   },
 
   corregida(estado, ctx) {
-    if (estado !== "bloqueada" || !MOTIVOS_CORREGIBLES.includes(ctx.motivoBloqueo)) {
+    if (estado !== "bloqueada" || !MOTIVOS_CORREGIDA.includes(ctx.motivoBloqueo)) {
       return invalida(estado, "corregida");
     }
     return resultado("vinculada", limpiaBloqueo(), [efectoBorrarAlertas()]);

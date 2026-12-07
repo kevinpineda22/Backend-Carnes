@@ -67,6 +67,13 @@ test("porReevaluar: bloqueada(armado_invalido|costeo_invalido) no reevaluada, ar
   assert.deepEqual(ids(plan([a, c], { origen: "admin" }).porReevaluar), [a.id, c.id].sort((x, y) => x - y));
 });
 
+test("porReevaluar: bloqueada(utilidad_negativa) se reevalúa con cualquier origen", () => {
+  const u = sede({ estado: "bloqueada", motivo_bloqueo: "utilidad_negativa" });
+  for (const origen of ["admin", "schedule", "sweep", "dispatch", "inmediato"]) {
+    assert.deepEqual(ids(plan([u], { origen }).porReevaluar), [u.id], origen);
+  }
+});
+
 test("JD S2: armado_invalido NO se reevalúa en corridas automáticas (el costeo hipotético ignora el armado y entra en bucle)", () => {
   const a = sede({ estado: "bloqueada", motivo_bloqueo: "armado_invalido" });
   const c = sede({ estado: "bloqueada", motivo_bloqueo: "costeo_invalido" });
@@ -231,10 +238,11 @@ test("pendientes excluye lista_para_enviar y error permanente para orígenes aut
   assert.equal(plan([l, p, agotada], { origen: "admin" }).pendientes, 3);
 });
 
-test("pendientes excluye bloqueada(excede_animales sin liberar | utilidad_negativa)", () => {
+test("pendientes excluye bloqueada(excede_animales sin liberar) pero cuenta utilidad_negativa (se reevalúa)", () => {
   const e = sede({ estado: "bloqueada", motivo_bloqueo: "excede_animales", liberada_at: null });
   const u = sede({ estado: "bloqueada", motivo_bloqueo: "utilidad_negativa" });
-  assert.equal(plan([e, u]).pendientes, 0);
+  assert.equal(plan([e]).pendientes, 0);
+  assert.equal(plan([e, u]).pendientes, 1);
 });
 
 test("pendientes excluye vinculada mientras no se liquida (antes del corte)", () => {

@@ -112,7 +112,10 @@ export function planearEnvios(sedes, { header, origen, corrida, siesaActivo, aho
     // `armado_invalido` solo lo reevalúa el admin (procesar sede / recalcular): el costeo hipotético
     // ignora el armado, así que en cada barrido automático la desbloquearía, fallaría de nuevo el
     // armado y repetiría el envío con error y el correo al admin cada hora.
-    const motivosReevaluables = esAdmin ? ["armado_invalido", "costeo_invalido"] : ["costeo_invalido"];
+    // `utilidad_negativa` ya no bloquea: las sedes que quedaron así se reevalúan y siguen el flujo normal.
+    const motivosReevaluables = esAdmin
+      ? ["armado_invalido", "costeo_invalido", "utilidad_negativa"]
+      : ["costeo_invalido", "utilidad_negativa"];
     if (sede.estado === "bloqueada" && motivosReevaluables.includes(sede.motivo_bloqueo) && !reevaluadas.has(sede.id)) {
       porReevaluar.push(sede);
     }

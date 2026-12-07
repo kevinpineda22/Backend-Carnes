@@ -292,9 +292,10 @@ export function servicioCompraGlobal(sedesOrdenadas, { utilidadTotalCent, animal
  *        global:   costo real = gasto de sede + servicio de compra
  *      Esos renglones son los que se congelan y se envían.
  *
- * Bloqueos: por sede, utilidad < 0 -> `utilidad_negativa` (en modo global lo decide el
- * llamador con la utilidad total); la advertencia `factor_anula_costos` de la pasada
- * final -> `costeo_invalido` (cubre también un costo real <= 0).
+ * Bloqueos: solo la advertencia `factor_anula_costos` de la pasada final -> `costeo_invalido`
+ * (cubre también un costo real <= 0), y en modo por sede un costo real mayor a 2x el teórico (techo de
+ * seguridad, también `costeo_invalido`). Una utilidad negativa normal (por sede o total) no bloquea:
+ * el servicio de compra sale negativo y el llamador solo avisa.
  *
  * @param {object} p
  * @param {Array} p.items renglones de carne `{cantidad, costo_base, ...}`
@@ -343,10 +344,18 @@ export function costearSede({
   });
 
   const bloqueos = [];
-  if (!global && utilidadCent < 0n) {
+  // Una utilidad negativa NO bloquea (decisión de operaciones): la sede se envía con el servicio de compra
+  // negativo y solo genera la novedad `utilidad_negativa_aviso`. `costeo_invalido` sigue protegiendo el costo real <= 0.
+  // Techo de seguridad (por sede, cerdo): un costo real mayor al DOBLE del costo teórico deja cada renglón por
+  // encima de 2x su precio de lista (costo_ajustado = costo_base x (1 - factor), factor < -1). Con el servicio
+  // por sede, costo real = (teórico + gasto - aporte) / 2, así que equivale a utilidad < -2 x teórico: casi
+  // seguro un gasto mal digitado. El límite es inclusivo: exactamente 2x pasa; solo lo estrictamente mayor bloquea.
+  if (!global && costoTeoricoCent > 0n && costoRealCent > 2n * costoTeoricoCent) {
     bloqueos.push({
-      motivo: "utilidad_negativa",
-      detalle: `La utilidad de la sede es negativa (${centavosATexto(utilidadCent)}).`,
+      motivo: "costeo_invalido",
+      detalle:
+        "La pérdida de la sede es tan alta que los costos superarían el doble del precio de lista: " +
+        `revise el gasto digitado (utilidad ${centavosATexto(utilidadCent)}, costo teórico ${centavosATexto(costoTeoricoCent)}).`,
     });
   }
   const anula = costeoFinal.advertencias.find((a) => a.codigo === "factor_anula_costos");
