@@ -60,6 +60,7 @@ import {
   configDeProveedor,
   validarCuerpoContraConfig,
   validarRecepcionContraConfig,
+  plantillaLibreEfectiva,
 } from "../shared/configProveedor.js";
 import { validarFacturaParaFinalizar } from "../shared/facturaProveedor.js";
 import { limpiarStorage as limpiarFacturaStorage } from "./FacturaProveedor.model.js";
@@ -395,14 +396,38 @@ function descuentoInicial(proveedor) {
   return configDeProveedor(proveedor).permite_descuentos ? (proveedor.descuento_pct ?? 0) : 0;
 }
 
-/** Reanuda un borrador existente; si quedó sin renglones (falló una apertura anterior) los vuelve a crear. */
-async function reanudar(id, equivalencias, proveedor) {
+/**
+ * Reanuda un borrador existente; si quedó sin renglones (falló una apertura anterior) los vuelve a crear.
+ *
+ * `config` trae la plantilla libre EFECTIVA de hoy. Un borrador vacío que ya nació libre
+ * (su foto dice `plantilla_libre`) sigue libre aunque ahora el proveedor tenga plantilla:
+ * cargarla no cambia lo abierto, solo las recepciones nuevas.
+ */
+async function reanudar(id, equivalencias, proveedor, config = configDeProveedor(proveedor)) {
   const items = await leerItems(id);
-  const config = configDeProveedor(proveedor);
-  if (!items.length && config.plantilla_libre) {
-    // Plantilla libre: no hay renglones que crear. Lo que el recibidor ya tocó
-    // (p. ej. el descuento) no se pisa; los cortes los agrega él.
-    return obtener(id);
+  if (!items.length) {
+    const { data: cabecera, error: errorCabecera } = await supabase
+      .from(TABLE)
+      .select("plantilla_libre")
+      .eq("id", id)
+      .maybeSingle();
+    if (errorCabecera) fallo(errorCabecera, "Error al leer la recepción");
+    if (cabecera?.plantilla_libre === true) {
+      // Plantilla libre: no hay renglones que crear. Lo que el recibidor ya tocó
+      // (p. ej. el descuento) no se pisa; los cortes los agrega él.
+      return obtener(id);
+    }
+    if (config.plantilla_libre) {
+      // Nació con plantilla pero hoy el proveedor no tiene (la vaciaron): sin renglones
+      // no hay nada que reparar, así que pasa a libre en su foto y sigue vacío.
+      const { error } = await supabase
+        .from(TABLE)
+        .update({ plantilla_libre: true })
+        .eq("id", id)
+        .eq("estado", ESTADOS.BORRADOR);
+      if (error) fallo(error, "Error al actualizar la recepción");
+      return obtener(id);
+    }
   }
   if (!items.length) {
     // Los renglones se crean con las secciones de HOY del proveedor: el descuento
@@ -465,7 +490,7 @@ export async function abrir({ proveedor_id, factura, qr_token, recibido_por }) {
   const { factura: facturaTexto, clave } = normalizarFactura(factura);
   if (!clave) throw createError(400, "El número de factura no es válido.");
 
-  // 1. Proveedor activo y con plantilla. Sin plantilla no hay qué recibir.
+  // 1. Proveedor activo. Con plantilla vacía NO se rechaza: se recibe como plantilla libre.
   const { data: proveedor, error: errorProveedor } = await supabase
     .from("carnes_proveedores")
     .select(`id, nit, sucursal, razon_social, descuento_pct, secciones_despresado, ${COLUMNAS_CONFIG_PROVEEDOR}`)
@@ -477,9 +502,9 @@ export async function abrir({ proveedor_id, factura, qr_token, recibido_por }) {
 
   // Un proveedor de plantilla libre no tiene qué leer ni qué exigir: la recepción
   // nace sin renglones y el recibidor agrega los cortes que llegan.
-  const config = configDeProveedor(proveedor);
+  const configProveedor = configDeProveedor(proveedor);
   let equivalencias = [];
-  if (!config.plantilla_libre) {
+  if (!configProveedor.plantilla_libre) {
     const { data, error: errorPlantilla } = await supabase
       .from("carnes_proveedor_equivalencias")
       .select("id, codigo_item, descripcion_item, unidad, equivalencia, orden")
@@ -488,15 +513,21 @@ export async function abrir({ proveedor_id, factura, qr_token, recibido_por }) {
       .order("orden")
       .order("id");
     if (errorPlantilla) fallo(errorPlantilla, "Error al leer la plantilla");
-    equivalencias = data || [];
-    if (!equivalencias.length) {
+    // Solo un arreglo REAL (aunque vacío) cuenta como lectura; `null` sin error es desconocido y
+    // no puede abrir como libre: se falla cerrado con el 409 de siempre.
+    if (!Array.isArray(data)) {
       throw createError(
         409,
-        "Este proveedor todavía no tiene plantilla de productos. Avisale al administrador.",
+        "No se pudo verificar la plantilla de este proveedor. Intentá de nuevo o avisale al administrador.",
         "PROVEEDOR_SIN_PLANTILLA",
       );
     }
+    equivalencias = data;
   }
+  // Plantilla libre EFECTIVA: la marcada por el admin o la de un proveedor con la plantilla
+  // vacía (sin equivalencias activas). Es la que se guarda en la foto de la recepción: si
+  // después le cargan una plantilla, esta recepción sigue libre y las nuevas salen normales.
+  const config = { ...configProveedor, plantilla_libre: plantillaLibreEfectiva(configProveedor, equivalencias.length).efectiva };
 
   // 2. QR de la sede. La sede sale del QR: no hay sede tipeada.
   const verificacion = await SedeModel.verificarQr(null, qr_token);
@@ -529,7 +560,7 @@ export async function abrir({ proveedor_id, factura, qr_token, recibido_por }) {
     if (decision.accion === "bloquear") throw bloqueoDeApertura(decision);
     if (decision.accion === "reanudar") {
       try {
-        return resultado(await reanudar(decision.id, equivalencias, proveedor), true);
+        return resultado(await reanudar(decision.id, equivalencias, proveedor, config), true);
       } catch (e) {
         // La ganadora descartó su borrador justo entre la búsqueda y la lectura:
         // no es un 404 para quien abre, es volver a decidir (ahora puede crear).

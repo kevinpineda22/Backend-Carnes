@@ -479,8 +479,24 @@ test("formatearProveedores aplana el conteo embebido y cubre el caso sin filas",
   assert.deepEqual(Object.keys(r[0]), [
     "id", "nit", "sucursal", "razon_social",
     "tipo_docto", "permite_descuentos", "permite_devoluciones", "plantilla_libre",
-    "equivalencias_activas",
+    "equivalencias_activas", "plantilla_libre_efectiva", "plantilla_libre_motivo",
   ]);
+  // Efectiva: con plantilla y sin marca es normal; sin plantilla (0 o sin conteo) es libre por "sin_plantilla".
+  assert.deepEqual(
+    r.map((p) => [p.plantilla_libre_efectiva, p.plantilla_libre_motivo]),
+    [[false, null], [false, null], [false, null]],
+  );
+  // Solo un conteo numérico real igual a 0 es plantilla vacía; embebido ausente, vacío o raro es desconocido.
+  const c = formatearProveedores([
+    { id: 4, carnes_proveedor_equivalencias: [{ count: 0 }] },
+    { id: 5, carnes_proveedor_equivalencias: null },
+    { id: 6, carnes_proveedor_equivalencias: [{ count: "0" }] },
+    { id: 7, carnes_proveedor_equivalencias: [{}] },
+  ]);
+  assert.deepEqual(
+    c.map((p) => [p.plantilla_libre_efectiva, p.plantilla_libre_motivo]),
+    [[true, "sin_plantilla"], [false, null], [false, null], [false, null]],
+  );
   // Sin las columnas de sql/052, un proveedor normal; con ellas, tal cual.
   assert.deepEqual(
     [r[0].tipo_docto, r[0].permite_descuentos, r[0].permite_devoluciones, r[0].plantilla_libre],

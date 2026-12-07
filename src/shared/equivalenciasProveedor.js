@@ -31,7 +31,7 @@
    ============================================= */
 
 import { normalizarUnidad, unidadValida, UNIDADES_VALIDAS } from "./proveedorValores.js";
-import { configDeProveedor } from "./configProveedor.js";
+import { configDeProveedor, plantillaLibreEfectiva } from "./configProveedor.js";
 
 /**
  * Cuántas filas se le piden a SheetJS (`sheetRows`). Sin tope, la hoja de Nutresa
@@ -471,15 +471,27 @@ export function buscarProveedorDeHoja(nombreHoja, proveedores) {
  * sin Supabase.
  */
 export function formatearProveedores(filas = []) {
-  return filas.map((f) => ({
-    id: f.id,
-    nit: f.nit,
-    sucursal: f.sucursal,
-    razon_social: f.razon_social,
-    // Configuración por proveedor (sql/052); sin las columnas, los valores de un proveedor normal.
-    ...configDeProveedor(f),
-    equivalencias_activas: Number(f.carnes_proveedor_equivalencias?.[0]?.count ?? 0),
-  }));
+  return filas.map((f) => {
+    const config = configDeProveedor(f);
+    // El conteo es "real" solo si el embebido trae un número; sin él (relación ausente, vacía o rara)
+    // se muestra 0 pero NO se asume plantilla vacía: falla cerrado.
+    const conteo = Array.isArray(f.carnes_proveedor_equivalencias) ? f.carnes_proveedor_equivalencias[0]?.count : undefined;
+    const conteoReal = typeof conteo === "number" && Number.isFinite(conteo) ? conteo : null;
+    const equivalenciasActivas = conteoReal ?? 0;
+    const libre = plantillaLibreEfectiva(config, conteoReal);
+    return {
+      id: f.id,
+      nit: f.nit,
+      sucursal: f.sucursal,
+      razon_social: f.razon_social,
+      // Configuración por proveedor (sql/052); sin las columnas, los valores de un proveedor normal.
+      // `plantilla_libre` es lo que marcó el admin; `plantilla_libre_efectiva` suma al de plantilla vacía.
+      ...config,
+      equivalencias_activas: equivalenciasActivas,
+      plantilla_libre_efectiva: libre.efectiva,
+      plantilla_libre_motivo: libre.motivo,
+    };
+  });
 }
 
 // ─── Plan de siembra ───────────────────────────────────────────────────────

@@ -8,6 +8,7 @@ import {
   TIPOS_DOCTO_PROVEEDOR,
   cambiosDeConfig,
   configDeProveedor,
+  plantillaLibreEfectiva,
   tipoDoctoDeRecepcion,
   validarCuerpoContraConfig,
   validarRecepcionContraConfig,
@@ -125,4 +126,16 @@ test("cambiosDeConfig: solo lo que vino, con el tipo en mayúsculas y booleanos 
     cambiosDeConfig({ permite_descuentos: false, permite_devoluciones: false, razon_social: "otro" }),
     { permite_descuentos: false, permite_devoluciones: false },
   );
+});
+
+test("plantillaLibreEfectiva: marcada por el admin, plantilla vacía o plantilla normal", () => {
+  assert.deepEqual(plantillaLibreEfectiva({ plantilla_libre: true }, 12), { efectiva: true, motivo: "configurada" });
+  assert.deepEqual(plantillaLibreEfectiva({ plantilla_libre: true }, 0), { efectiva: true, motivo: "configurada" });
+  assert.deepEqual(plantillaLibreEfectiva({ plantilla_libre: false }, 0), { efectiva: true, motivo: "sin_plantilla" });
+  assert.deepEqual(plantillaLibreEfectiva({}, 0), { efectiva: true, motivo: "sin_plantilla" });
+  // Conteo desconocido: falla cerrado (NO libre).
+  for (const desconocido of [undefined, null, ""]) {
+    assert.deepEqual(plantillaLibreEfectiva({}, desconocido), { efectiva: false, motivo: null });
+  }
+  assert.deepEqual(plantillaLibreEfectiva({ plantilla_libre: false }, "3"), { efectiva: false, motivo: null });
 });

@@ -6,8 +6,9 @@ import { conQuienHace } from "../middleware/auth.js";
 /**
  * GET /api/proveedores?con_plantilla=1
  * Proveedores activos para el selector del recibidor. Con `con_plantilla=1` solo
- * los que tienen al menos una equivalencia activa (un proveedor sin plantilla no
- * tiene qué recibir). Cada uno trae `equivalencias_activas`.
+ * los que se pueden recibir: con al menos una equivalencia activa o en plantilla libre
+ * efectiva (marcada por el admin, o plantilla vacía). Cada uno trae `equivalencias_activas`,
+ * `plantilla_libre_efectiva` y `plantilla_libre_motivo` ("configurada" | "sin_plantilla" | null).
  */
 export async function listar(req, res, next) {
   try {

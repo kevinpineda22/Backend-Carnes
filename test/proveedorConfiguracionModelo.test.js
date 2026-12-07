@@ -18,6 +18,7 @@ const url = (p) => pathToFileURL(RAIZ + p).href;
 const db = {};
 let seq = 0;
 let escrituras = [];
+let tablaConDatosNulos = null; // simula una respuesta `{ data: null, error: null }` de esa tabla
 
 const PROVEEDOR_NORMAL = {
   id: 1, nit: "900123456", sucursal: "001", razon_social: "NUTRESA S.A.S.", activo: true,
@@ -82,6 +83,7 @@ class Q {
   maybeSingle() { this.one = true; return this; }
   single() { this.one = true; return this; }
   run() {
+    if (this.op === "select" && this.t === tablaConDatosNulos) return { data: null, error: null };
     const tabla = (db[this.t] ??= []);
     let rows = tabla.filter((r) => this.f.every((g) => g(r)));
     if (this.op === "insert") {
@@ -154,6 +156,7 @@ const Siesa = await import(url("models/SiesaEnvio.model.js"));
 
 beforeEach(() => {
   reiniciar();
+  tablaConDatosNulos = null;
   enviados = [];
 });
 
@@ -189,9 +192,66 @@ test("abrir: un proveedor normal sigue igual: renglones de la plantilla, CEA y s
   assert.equal(Number(recepcion.descuento_pct), 5);
 });
 
-test("abrir: un proveedor normal SIN plantilla sigue siendo 409 PROVEEDOR_SIN_PLANTILLA", async () => {
+test("abrir: un proveedor normal con la plantilla VACÍA abre como plantilla libre, conservando su configuración", async () => {
   db.carnes_proveedor_equivalencias = [];
+  const { recepcion, reanudada } = await abrirCon(1);
+  assert.equal(reanudada, false);
+  assert.deepEqual(recepcion.items, []);
+  assert.equal(recepcion.plantilla_libre, true, "la foto guarda la plantilla libre efectiva");
+  assert.equal(recepcion.tipo_docto, "CEA");
+  assert.equal(recepcion.permite_descuentos, true);
+  assert.equal(Number(recepcion.descuento_pct), 5);
+});
+
+test("abrir: si la lectura de equivalencias no devuelve un arreglo (null sin error) falla cerrado con 409, NO abre libre", async () => {
+  tablaConDatosNulos = "carnes_proveedor_equivalencias";
   await assert.rejects(() => abrirCon(1), (e) => e.statusCode === 409 && e.codigo === "PROVEEDOR_SIN_PLANTILLA");
+  assert.equal(db.carnes_proveedor_recepciones.length, 0, "no se abrió nada");
+});
+
+test("abrir: una equivalencia INACTIVA no cuenta: sigue siendo plantilla vacía", async () => {
+  db.carnes_proveedor_equivalencias[0].activo = false;
+  const { recepcion } = await abrirCon(1);
+  assert.equal(recepcion.plantilla_libre, true);
+});
+
+test("abrir: al cargar la plantilla el proveedor vuelve a lo normal en recepciones NUEVAS", async () => {
+  db.carnes_proveedor_equivalencias = [];
+  const libre = await abrirCon(1);
+  assert.equal(libre.recepcion.plantilla_libre, true);
+  db.carnes_proveedor_recepciones = [];
+  db.carnes_proveedor_equivalencias = [
+    { id: 50, proveedor_id: 1, codigo_item: "15167", descripcion_item: "CARNE PARA MOLER", unidad: "KL", equivalencia: "Molida", orden: 1, activo: true },
+  ];
+  const normal = await abrirCon(1);
+  assert.equal(normal.recepcion.plantilla_libre, false);
+  assert.equal(normal.recepcion.items.length, 1);
+});
+
+test("reanudar: un borrador que nació libre por plantilla vacía NO se rellena si después cargan la plantilla", async () => {
+  db.carnes_proveedor_equivalencias = [];
+  const primera = await abrirCon(1);
+  db.carnes_proveedor_equivalencias = [
+    { id: 50, proveedor_id: 1, codigo_item: "15167", descripcion_item: "CARNE PARA MOLER", unidad: "KL", equivalencia: "Molida", orden: 1, activo: true },
+  ];
+  escrituras = [];
+  const otra = await abrirCon(1);
+  assert.equal(otra.reanudada, true);
+  assert.equal(otra.recepcion.id, primera.recepcion.id);
+  assert.deepEqual(otra.recepcion.items, []);
+  assert.equal(otra.recepcion.plantilla_libre, true);
+  assert.deepEqual(escrituras, []);
+});
+
+test("reanudar: un borrador vacío con foto normal pasa a libre si el proveedor se quedó sin plantilla", async () => {
+  const primera = await abrirCon(1);
+  assert.equal(primera.recepcion.plantilla_libre, false);
+  db.carnes_proveedor_recepcion_items = []; // como si la apertura hubiera fallado al crear los renglones
+  db.carnes_proveedor_equivalencias = [];
+  const r = await abrirCon(1);
+  assert.equal(r.reanudada, true);
+  assert.equal(r.recepcion.plantilla_libre, true);
+  assert.deepEqual(r.recepcion.items, []);
 });
 
 test("abrir: un proveedor de plantilla libre NO lee equivalencias aunque existan", async () => {
@@ -339,9 +399,10 @@ test("actualizar: solo escribe lo que vino y un id inexistente es 404", async ()
   await assert.rejects(() => Proveedor.actualizar(999, { por: "a@ejemplo.test", tipo_docto: "CEA" }), (e) => e.statusCode === 404);
 });
 
-test("listar con plantilla: incluye a los de plantilla libre aunque no tengan equivalencias", async () => {
+test("listar con plantilla: incluye a los de plantilla libre marcada; sin conteo embebido NO se asume plantilla vacía", async () => {
   const todos = await Proveedor.listar();
   assert.equal(todos.length, 2);
   const conPlantilla = await Proveedor.listar({ conPlantilla: true });
-  assert.deepEqual(conPlantilla.map((p) => p.id).sort(), [2], "el normal sin conteo embebido (fake) no cuenta; el libre sí");
+  assert.deepEqual(conPlantilla.map((p) => p.id).sort(), [2], "el normal sin conteo (fake) es desconocido: falla cerrado, no entra");
+  assert.deepEqual(conPlantilla.map((p) => [p.id, p.plantilla_libre_efectiva, p.plantilla_libre_motivo]), [[2, true, "configurada"]]);
 });

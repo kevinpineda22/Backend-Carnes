@@ -39,11 +39,11 @@ const CAMPOS_EQUIVALENCIA = "id, codigo_item, descripcion_item, unidad, equivale
 /**
  * Proveedores activos, por razón social.
  *
- * Con `conPlantilla` solo los que tienen al menos una equivalencia ACTIVA, o los de
- * plantilla libre (que no la necesitan): es el selector del recibidor, y un proveedor
- * sin plantilla no tiene qué recibir (abrir la factura fallaría). Sin la bandera salen todos, con su conteo (puede
- * ser 0) — es lo que va a necesitar el admin para ver a quién le falta cargar la
- * plantilla.
+ * Con `conPlantilla` solo los que se pueden recibir: los que tienen al menos una equivalencia
+ * ACTIVA o trabajan en plantilla libre EFECTIVA (marcada por el admin, o plantilla vacía: se
+ * comportan como libres hasta que se cargue una). Es el selector del recibidor. Sin la bandera
+ * salen todos, con su conteo (puede ser 0) — es lo que necesita el admin para ver a quién le
+ * falta cargar la plantilla.
  *
  * El filtro va sobre el conteo y NO con `!inner(count)`: con un agregado,
  * PostgREST devuelve siempre una fila `{ count: 0 }`, así que el `!inner` nunca
@@ -61,7 +61,7 @@ export async function listar({ conPlantilla = false } = {}) {
   if (error) fallarSiFaltaMigracion(error, "Error al leer los proveedores", MIGRACIONES);
   const proveedores = formatearProveedores(data || []);
   return conPlantilla
-    ? proveedores.filter((p) => p.equivalencias_activas > 0 || p.plantilla_libre)
+    ? proveedores.filter((p) => p.equivalencias_activas > 0 || p.plantilla_libre_efectiva)
     : proveedores;
 }
 

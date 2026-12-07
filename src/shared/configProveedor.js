@@ -60,6 +60,31 @@ export function configDeProveedor(fila) {
   };
 }
 
+/** Motivos por los que un proveedor trabaja en plantilla libre. */
+export const MOTIVO_PLANTILLA_LIBRE = Object.freeze({
+  CONFIGURADA: "configurada", // el admin marcó `plantilla_libre`
+  SIN_PLANTILLA: "sin_plantilla", // plantilla vacía: 0 equivalencias activas
+});
+
+/**
+ * Plantilla libre EFECTIVA: la marcada a mano por el admin, o la que resulta de
+ * no tener ninguna equivalencia activa (un proveedor con la plantilla vacía no
+ * tiene qué recibir de una lista, así que se comporta como de plantilla libre).
+ * Al cargarle una plantilla vuelve solo al comportamiento normal en las recepciones
+ * NUEVAS; las ya abiertas conservan la foto con la que nacieron.
+ *
+ * @param {{plantilla_libre?: boolean}} config  la fila o `configDeProveedor(fila)`
+ * @param {number|null|undefined} equivalenciasActivas  el conteo REAL; si se desconoce (null/undefined/no numérico)
+ *   NO se asume plantilla vacía: falla cerrado (comportamiento normal).
+ * @returns {{efectiva: boolean, motivo: ("configurada"|"sin_plantilla"|null)}}
+ */
+export function plantillaLibreEfectiva(config, equivalenciasActivas) {
+  if (config?.plantilla_libre === true) return { efectiva: true, motivo: MOTIVO_PLANTILLA_LIBRE.CONFIGURADA };
+  const conocido = equivalenciasActivas !== null && equivalenciasActivas !== undefined && equivalenciasActivas !== "";
+  if (conocido && Number(equivalenciasActivas) === 0) return { efectiva: true, motivo: MOTIVO_PLANTILLA_LIBRE.SIN_PLANTILLA };
+  return { efectiva: false, motivo: null };
+}
+
 /** El tipo de documento con el que se manda la entrada de esta recepción. */
 export const tipoDoctoDeRecepcion = (recepcion) => configDeProveedor(recepcion).tipo_docto;
 
