@@ -68,10 +68,20 @@ test("elegirPreliquidacion B-S6: sin preliquidación abierta de la especie -> si
   assert.equal(elegirPreliquidacion({ abiertas: otras, especie: "cerdo", fechaIngreso: "2026-12-01" }).motivo, "sin_preliquidacion");
 });
 
-test("elegirPreliquidacion: ingreso posterior al fin de ventana -> fuera_ventana", () => {
-  assert.deepEqual(elegirPreliquidacion({ abiertas: [ABIERTA], especie: "cerdo", fechaIngreso: "2026-12-03" }), {
+// Res y cerdo vinculan hasta agotar los animales (sin ventana): la ventana solo rige para una especie sin esa regla.
+const CON_VENTANA = { ...ABIERTA, especie: "especie_con_ventana" };
+
+test("elegirPreliquidacion: ingreso posterior al fin de ventana -> fuera_ventana (especie con ventana)", () => {
+  assert.deepEqual(elegirPreliquidacion({ abiertas: [CON_VENTANA], especie: "especie_con_ventana", fechaIngreso: "2026-12-03" }), {
     ok: false,
     motivo: "fuera_ventana",
+  });
+});
+
+test("elegirPreliquidacion: cerdo no tiene ventana, un ingreso posterior entra (como res)", () => {
+  assert.deepEqual(elegirPreliquidacion({ abiertas: [ABIERTA], especie: "cerdo", fechaIngreso: "2026-12-03" }), {
+    ok: true,
+    preliquidacionId: 10,
   });
 });
 
@@ -90,10 +100,19 @@ test("elegirPreliquidacion: prefiere la que contiene el ingreso sobre la no inic
 });
 
 test("elegirPreliquidacion: ingreso anterior al primer ingreso solo si aún no se liquidó", () => {
-  const abierta = { ...ABIERTA };
-  assert.equal(elegirPreliquidacion({ abiertas: [abierta], especie: "cerdo", fechaIngreso: "2026-11-30" }).ok, true);
+  const abierta = { ...CON_VENTANA };
+  assert.equal(elegirPreliquidacion({ abiertas: [abierta], especie: "especie_con_ventana", fechaIngreso: "2026-11-30" }).ok, true);
+  const liquidada = { ...CON_VENTANA, liquidada_at: "2026-12-02T02:30:00.000Z" };
+  assert.deepEqual(elegirPreliquidacion({ abiertas: [liquidada], especie: "especie_con_ventana", fechaIngreso: "2026-11-30" }), {
+    ok: false,
+    motivo: "fuera_ventana",
+  });
+});
+
+test("elegirPreliquidacion cerdo: una liquidada acepta un ingreso anterior de hasta 2 días (como res), no más", () => {
   const liquidada = { ...ABIERTA, liquidada_at: "2026-12-02T02:30:00.000Z" };
-  assert.deepEqual(elegirPreliquidacion({ abiertas: [liquidada], especie: "cerdo", fechaIngreso: "2026-11-30" }), {
+  assert.equal(elegirPreliquidacion({ abiertas: [liquidada], especie: "cerdo", fechaIngreso: "2026-11-30" }).ok, true);
+  assert.deepEqual(elegirPreliquidacion({ abiertas: [liquidada], especie: "cerdo", fechaIngreso: "2026-11-28" }), {
     ok: false,
     motivo: "fuera_ventana",
   });

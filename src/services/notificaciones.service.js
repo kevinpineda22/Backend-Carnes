@@ -726,7 +726,7 @@ const AVISOS_PRELIQUIDACION = {
   cerrada: {
     titulo: "Preliquidación cerrada",
     grave: false,
-    texto: "La preliquidación se cerró. El monto no asignado corresponde a los animales que nunca llegaron.",
+    texto: "La preliquidación se cerró. El monto no asignado corresponde a los animales que nunca llegaron o, si el gasto se repartió por kilos, a los kilos que no llegaron.",
     campos: ["monto_no_asignado"],
   },
 };

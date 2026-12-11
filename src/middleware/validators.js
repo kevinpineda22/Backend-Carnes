@@ -1009,6 +1009,18 @@ const preliqAnimales = z.coerce
   .int("Los animales deben ser un número entero.")
   .positive("Los animales deben ser mayores que cero.");
 
+/**
+ * Kilos totales de una preliquidación de res: mayor que cero, con hasta dos decimales y dentro de NUMERIC(12,2).
+ * Llega como número o texto de un <input>. La regla "solo res" la aplican el modelo y la base.
+ */
+const preliqKilosTotales = z
+  .union([z.number(), z.string().trim().regex(/^\d+(\.\d{1,2})?$/, "Los kilos totales deben tener hasta dos decimales.")], {
+    errorMap: () => ({ message: "Los kilos totales deben ser un número mayor que cero." }),
+  })
+  .refine((v) => Number.isFinite(Number(v)) && Number(v) > 0, "Los kilos totales deben ser mayores que cero.")
+  .refine((v) => Math.abs(Number(v) * 100 - Math.round(Number(v) * 100)) < 1e-6, "Los kilos totales deben tener hasta dos decimales.")
+  .refine((v) => Number(v) < 1e10, "Los kilos totales son demasiado grandes.");
+
 export const validators = {
   verificarSede: validar(verificarSedeSchema),
   reenviarVisceras: validar(reenviarViscerasSchema),
@@ -1257,6 +1269,10 @@ export const validators = {
       animal_en_pie: preliqDinero.optional(),
       servicio: preliqDinero.nullable().optional(),
       tercero_id: z.string().trim().min(1).max(30).optional(),
+      kilos_totales: preliqKilosTotales.nullable().optional(),
+    }).refine((v) => v.kilos_totales == null || v.especie === "res", {
+      message: "Los kilos totales solo aplican a la preliquidación de res.",
+      path: ["kilos_totales"],
     }),
   ),
 
@@ -1268,6 +1284,8 @@ export const validators = {
         servicio: preliqDinero.optional(),
         servicio_por_animal: preliqDinero.optional(),
         tercero_id: z.string().trim().min(1).max(30).optional(),
+        // null quita los kilos totales (vuelve el reparto por animales). La regla "solo res" la aplica el modelo.
+        kilos_totales: preliqKilosTotales.nullable().optional(),
       })
       .refine((v) => Object.keys(v).length > 0, "No hay nada que actualizar."),
   ),
@@ -1310,6 +1328,7 @@ export const validators = {
           animal_en_pie: preliqDinero.optional(),
           servicio_por_animal: preliqDinero.optional(),
           tercero_id: z.string().trim().min(1).max(30).optional(),
+          kilos_totales: preliqKilosTotales.nullable().optional(),
           gastos: z
             .array(
               z.object({

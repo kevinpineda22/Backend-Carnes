@@ -2,13 +2,16 @@ import { supabase } from "../config/supabase.js";
 import { createError } from "../middleware/errorHandler.js";
 import {
   aCentavos,
+  aMilesimas,
   centavosATexto,
   costearSede,
   desbloqueaServicioCero,
   ErrorDatosCosteo,
   ESPECIES_SERVICIO_GLOBAL,
   gastoTotal,
+  milesimasATexto,
   montoSedes,
+  montoSedesPorKilos,
   servicioCompraGlobal,
   utilidadDeSede,
 } from "../shared/preliquidacionCosteo.js";
@@ -63,10 +66,13 @@ import {
  * Si la versión cambió (`version_cambiada`) se vuelve a leer y recalcular, hasta
  * 3 intentos.
  *
- * Res (`vinculaHastaAgotar`): el corte (21:30 o manual) solo decide cuándo se liquida; ni el corte ni la ventana
- * cierran el vínculo, que sigue hasta agotar los animales, y cada taller vinculado tras liquidar se envía al
+ * Res y cerdo (`vinculaHastaAgotar`): el corte (21:30 o manual) solo decide cuándo se liquida; ni el corte ni la
+ * ventana cierran el vínculo, que sigue hasta agotar los animales, y cada taller vinculado tras liquidar se envía al
  * instante. Como las RPC (sql/039-048) exigen una `ventana_fin` y cierran el vínculo con `auto_instante` (el corte
- * de cerdo), aquí se les da lo que esperan: `VENTANA_FIN_SIN_LIMITE` como ventana y sin `auto_instante` para res.
+ * de una especie sin esa regla), aquí se les da lo que esperan: `VENTANA_FIN_SIN_LIMITE` como ventana y sin
+ * `auto_instante`.
+ *
+ * Reparto del gasto: por animales (`montoSedes`) o, en res con `kilos_totales`, por kilos (`montoSedesPorKilos`).
  */
 
 const T_PRELIQ = "carnes_preliquidaciones";
@@ -137,6 +143,8 @@ const ERRORES_RESULTADO = {
   animales_insuficientes: [409, "Los animales no alcanzan para las sedes que ya se enviaron a SIESA."],
   servicio_cero: [422, "Con ese cambio el servicio de la preliquidación quedaría en cero."],
   retomas_solo_cerdo: [422, "Las retomas solo aplican a la preliquidación de cerdo."],
+  kilos_solo_res: [422, "Los kilos totales solo aplican a la preliquidación de res."],
+  kilos_invalido: [422, "Los kilos totales deben ser un número mayor que cero, con hasta dos decimales."],
   no_cerrable: [409, "La preliquidación tiene sedes pendientes o por corregir y no se puede cerrar."],
   monto_invalido: [422, "El monto no asignado no es válido."],
   no_anulable: [409, "La preliquidación no se puede anular."],
@@ -323,7 +331,7 @@ export function armarPlanVincular({ cabecera, recepcion, sedes, permitirAnterior
   if (instante != null && corteCerroElVinculo(cabecera, instante, recepcion.fechaIngreso)) {
     return { ok: false, resultado: "corte_cerrado" };
   }
-  // Res no cierra el vínculo por corte: no se manda `auto_instante` y la base no revalida nada.
+  // Res y cerdo no cierran el vínculo por corte: no se manda `auto_instante` y la base no revalida nada.
   const cierraElCorte = !vinculaHastaAgotar(cabecera.especie);
 
   const { sedesFijas, sedesVinculadas } = particionar(sedes);
@@ -413,8 +421,8 @@ async function leerRecepcion(id) {
 }
 
 /**
- * Preliquidaciones abiertas de la especie. Para res (que elige la más antigua con animales por vincular) cada una
- * trae `restantes`, calculado con sus sedes en una sola consulta; el resto de especies no lo necesita.
+ * Preliquidaciones abiertas de la especie. Para res y cerdo (que eligen la más antigua con animales por vincular) cada
+ * una trae `restantes`, calculado con sus sedes en una sola consulta; una especie sin esa regla no lo necesita.
  */
 async function leerAbiertasConRestantes(especie) {
   const abiertas = (await leerLista(T_PRELIQ, { especie, estado: "abierta" })) || [];
@@ -574,12 +582,29 @@ export async function listar({ especie, estado } = {}) {
   return (await leerLista(T_PRELIQ, filtros)).map(sinVentanaSiNoAplica);
 }
 
-/** Res no tiene ventana: la `ventana_fin` guardada (un centinela, o la de antes de esta regla) no se muestra. */
+/** Res y cerdo no tienen ventana: la `ventana_fin` guardada (un centinela, o la de antes de esta regla) no se muestra. */
 function sinVentanaSiNoAplica(cabecera) {
   return vinculaHastaAgotar(cabecera?.especie) && cabecera.ventana_fin != null ? { ...cabecera, ventana_fin: null } : cabecera;
 }
 
 // `obtener` va más abajo, junto al cálculo que comparte con `previsualizar`.
+
+/**
+ * Kilos totales de la preliquidación (res) como texto NUMERIC(12,2): mayor que cero y con hasta dos decimales.
+ * Lanza 422 `kilos_invalido` si no lo cumple.
+ */
+export function kilosTotalesTexto(valor) {
+  const invalido = () => resultadoAError({ resultado: "kilos_invalido" });
+  let milesimas;
+  try {
+    milesimas = aMilesimas(valor);
+  } catch {
+    throw invalido();
+  }
+  // Hasta dos decimales (milésimas múltiplo de 10) y dentro de NUMERIC(12,2).
+  if (milesimas <= 0n || milesimas % 10n !== 0n || milesimas >= 10_000_000_000_000n) throw invalido();
+  return milesimasATexto(milesimas).slice(0, -1);
+}
 
 /** Crea la cabecera con `carnes_preliq_crear` y devuelve la preliquidación completa. */
 export async function crear(especie, datos = {}, { por = null, barrer = barrerAlCrear } = {}) {
@@ -590,6 +615,10 @@ export async function crear(especie, datos = {}, { por = null, barrer = barrerAl
     tercero_id: datos.tercero_id ?? "frigorifico",
     creado_por: por,
   };
+  if (datos.kilos_totales !== undefined && datos.kilos_totales !== null) {
+    if (especie !== "res") throw resultadoAError({ resultado: "kilos_solo_res" });
+    pDatos.kilos_totales = kilosTotalesTexto(datos.kilos_totales);
+  }
   if (datos.servicio !== undefined && datos.servicio !== null) {
     pDatos.servicio = datos.servicio;
     // Sin primer ingreso aún no hay corte: el servicio inicial vale como precorte.
@@ -696,7 +725,7 @@ export async function liberarViscerasAnticipadas(id, { log = console } = {}) {
   }
 }
 
-const CAMPOS_ANTES_DE_CONGELAR = ["animales", "animal_en_pie", "servicio_por_animal", "tercero_id"];
+const CAMPOS_ANTES_DE_CONGELAR = ["animales", "animal_en_pie", "servicio_por_animal", "tercero_id", "kilos_totales"];
 
 const congelada = () =>
   createError(
@@ -747,6 +776,11 @@ export async function actualizar(id, cambios = {}, { por = null, encolar = encol
   );
   const hayCampos = Object.keys(camposCabecera).length > 0;
   if (cabecera.liquidada_at && hayCampos) throw congelada();
+  if (camposCabecera.kilos_totales !== undefined) {
+    // null quita los kilos totales (vuelve el reparto por animales). Solo res.
+    if (camposCabecera.kilos_totales !== null && cabecera.especie !== "res") throw resultadoAError({ resultado: "kilos_solo_res" });
+    camposCabecera.kilos_totales = camposCabecera.kilos_totales === null ? null : kilosTotalesTexto(camposCabecera.kilos_totales);
+  }
 
   if (hayCampos) {
     await actualizarCabeceraConVersion(id, camposCabecera, {
@@ -1122,6 +1156,13 @@ export async function guardarConfig(especie, { servicio_por_animal: servicio } =
 // ─── Cálculo (lectura de contexto + funciones puras; no escribe) ───────────
 
 const ES_PRODUCTO = (i) => i.tipo === "carne" || i.tipo === "adicional";
+
+/**
+ * Reparto del gasto por kilos: solo res con `kilos_totales` cargado. Sin él (todas las anteriores a sql/053) el reparto
+ * es por animales, exactamente como antes. Cerdo nunca reparte por kilos.
+ */
+export const repartePorKilos = (cabecera) =>
+  cabecera?.especie === "res" && cabecera.kilos_totales != null && Number(cabecera.kilos_totales) > 0;
 const ESTADOS_CON_MONTO_FIJO = new Set(["enviando", "enviada", "sin_confirmar"]);
 
 /** Un desborde sin liberar no consume animales ni recibe monto. */
@@ -1221,31 +1262,71 @@ async function calcular({
 }) {
   const gasto = gastoDeCabecera({ cabecera, gastos, saldos });
 
+  const porKilos = repartePorKilos(cabecera);
   const resumen = {
     servicio_aplicado: centavosATexto(gasto.servicioAplicadoCent),
     gasto_total: centavosATexto(gasto.gastoTotalCent),
     costo_por_animal: centavosATexto(gasto.costoPorAnimalCent),
     bloqueo: gasto.bloqueo ?? null,
+    base_reparto: porKilos ? "kilos" : "animales",
   };
+  if (porKilos) resumen.kilos_totales = milesimasATexto(aMilesimas(cabecera.kilos_totales)).slice(0, -1);
   const porSede = new Map();
   const detalle = new Map();
   if (gasto.bloqueo) return { gasto, resumen, porSede, detalle };
 
   const sedes = sedesTodas.filter((s) => !esDesborde(s)).sort((a, b) => a.orden - b.orden);
-  const montos = montoSedes(
-    sedes.map((s) => ({
-      sedeId: s.id,
-      animales: Number(s.animales),
-      bloqueada: noCosteable(s),
-      gastoSedeCentFijo: ESTADOS_CON_MONTO_FIJO.has(s.estado) && s.gasto_sede != null ? aCentavos(s.gasto_sede) : null,
-    })),
-    { gastoTotalCent: gasto.gastoTotalCent, animales: Number(cabecera.animales) },
-  );
+  const montoFijo = (s) => (ESTADOS_CON_MONTO_FIJO.has(s.estado) && s.gasto_sede != null ? aCentavos(s.gasto_sede) : null);
+  // Por kilos, además de las enviadas, es fijo el monto de toda sede con costeo guardado vigente: es el que se enviará
+  // (`planearEnvios` usa el costeo guardado mientras sea vigente). Los kilos pueden cambiar sin subir `orden_version`,
+  // así que volver a repartirla "en vivo" asignaría de más: sus vecinas se calculan sobre lo que ella ya tiene fijado.
+  // Por animal no hace falta: los animales de una sede no cambian, el reparto vigente es siempre el mismo.
+  const montoFijoKilos = (s) => (estadoCosteoSede(s, cabecera).congelada && s.gasto_sede != null ? aCentavos(s.gasto_sede) : null);
+
+  // Reparto por kilos: `kilos` de cada sede son los cortes pesados en su recepción (carne + adicional, sin vísceras),
+  // los mismos que muestra `consolidadoSede`. Hay que leer los renglones antes de repartir.
+  let itemsReparto = itemsLeidos;
+  let repartoKilos = null;
+  let montos;
+  if (porKilos) {
+    if (!itemsReparto) {
+      const ids = sedes.filter((s) => !noCosteable(s) && s.recepcion_id != null).map((s) => s.recepcion_id);
+      itemsReparto = ids.length ? await leerRenglones(ids) : [];
+    }
+    repartoKilos = montoSedesPorKilos(
+      sedes.map((s) => ({
+        sedeId: s.id,
+        kilos: consolidadoSede(s, itemsReparto).kilos,
+        bloqueada: noCosteable(s),
+        gastoSedeCentFijo: montoFijoKilos(s),
+      })),
+      { gastoTotalCent: gasto.gastoTotalCent, kilosTotales: cabecera.kilos_totales },
+    );
+    montos = repartoKilos.porSede;
+    Object.assign(resumen, {
+      kilos_asignados: milesimasATexto(repartoKilos.kilosRecibidosMil),
+      kilos_pendientes: milesimasATexto(repartoKilos.kilosPendientesMil),
+      kilos_excedentes: milesimasATexto(repartoKilos.kilosExcedentesMil),
+      kilos_base_reparto: milesimasATexto(repartoKilos.kilosBaseMil),
+      gasto_asignado_kilos: centavosATexto(repartoKilos.gastoAsignadoCent),
+      gasto_pendiente_kilos: centavosATexto(repartoKilos.gastoPendienteCent),
+    });
+  } else {
+    montos = montoSedes(
+      sedes.map((s) => ({
+        sedeId: s.id,
+        animales: Number(s.animales),
+        bloqueada: noCosteable(s),
+        gastoSedeCentFijo: montoFijo(s),
+      })),
+      { gastoTotalCent: gasto.gastoTotalCent, animales: Number(cabecera.animales) },
+    );
+  }
   const montoPorSede = new Map(montos.map((m) => [String(m.sedeId), m.gastoSedeCent]));
 
   const costeables = sedes.filter((s) => montoPorSede.has(String(s.id)));
   // `obtener` ya leyó los renglones de TODAS las sedes (una consulta) para el consolidado: se reutilizan.
-  const items = itemsLeidos ?? (costeables.length ? await leerRenglones(costeables.map((s) => s.recepcion_id)) : []);
+  const items = itemsReparto ?? (costeables.length ? await leerRenglones(costeables.map((s) => s.recepcion_id)) : []);
 
   const retomasPorSede = new Map(
     cabecera.especie === "cerdo"
@@ -1316,7 +1397,17 @@ async function calcular({
     porSede.set(String(s.id), { ...costeo.plan, bloqueos: costeo.bloqueos });
     detalle.set(String(s.id), costeo.costeoFinal);
   }
-  return { gasto, resumen, porSede, detalle, anticipadasDeTaller, utilidadTotalNegativa };
+  return {
+    gasto,
+    resumen,
+    porSede,
+    detalle,
+    anticipadasDeTaller,
+    utilidadTotalNegativa,
+    kilosBaseMil: repartoKilos ? repartoKilos.kilosBaseMil : null,
+    // Sedes que entraron al reparto por kilos (las bloqueadas y los desbordes no): solo ellas llevan `porcentaje_kilos`.
+    sedesEnRepartoKilos: repartoKilos ? new Set(repartoKilos.porSede.map((m) => String(m.sedeId))) : null,
+  };
 }
 
 /**
@@ -1650,6 +1741,8 @@ export async function obtener(id) {
   let porSede = new Map();
   let detalle = new Map();
   let anticipadasDeTaller = new Map();
+  let kilosBaseMil = null;
+  let sedesEnRepartoKilos = null;
   // Renglones de TODAS las sedes con recepción (también las bloqueadas): una sola consulta, sin N+1.
   let items = null;
   try {
@@ -1660,6 +1753,8 @@ export async function obtener(id) {
     porSede = r.porSede;
     detalle = r.detalle;
     anticipadasDeTaller = r.anticipadasDeTaller ?? new Map();
+    kilosBaseMil = r.kilosBaseMil ?? null;
+    sedesEnRepartoKilos = r.sedesEnRepartoKilos ?? null;
   } catch (error) {
     calculoError = error.message;
     // El bloqueo de cabecera no depende de los renglones: un fallo de lectura no debe ocultarlo.
@@ -1693,6 +1788,9 @@ export async function obtener(id) {
     if (sede.fuente_calculo === "congelado") vicerasTaller = conciliarConGuardado(vicerasTaller, sede.valor_viceras);
     return {
       ...sede,
+      ...(kilosBaseMil != null
+        ? { porcentaje_kilos: sedesEnRepartoKilos?.has(String(s.id)) ? porcentajeKilos(sede.kilos, kilosBaseMil) : null }
+        : {}),
       visceras_anticipadas_de: anticipadasDeTaller.get(String(s.recepcion_id))?.recepcionIds ?? [],
       visceras_anticipadas: detalleAnticipadas.get(String(s.recepcion_id)) ?? [],
       visceras_taller: vicerasTaller,
@@ -1738,6 +1836,15 @@ export async function obtener(id) {
   const respuesta = { ...sinVentanaSiNoAplica(cabecera), corte_manual: cabecera.corte_manual ?? null, corte: corte ? corte.toISOString() : null, corte_automatico: corteAutomatico ? corteAutomatico.toISOString() : null, gastos, saldos, sedes, visceras_anticipadas: viscerasAnticipadas, totales_sedes: totalesSedes(sedes, cabecera.especie), calculo, siesa_activo: siesaActivo() };
   if (calculoError) respuesta.calculo_error = calculoError;
   return respuesta;
+}
+
+/**
+ * Participación de una sede en el reparto por kilos: sus kilos sobre la base del reparto (`max(Σ kilos, kilos_totales)`),
+ * en porcentaje con 2 decimales. `null` si la sede no tiene kilos (sin recepción o sin renglones leídos).
+ */
+function porcentajeKilos(kilos, kilosBaseMil) {
+  if (kilos == null || kilosBaseMil <= 0n) return null;
+  return redondear((Number(kilos) * 1000 * 100) / Number(kilosBaseMil), 2);
 }
 
 /** `costo_real` y `factor` de una sede: los mismos que devuelve `hojaSede` (costeo guardado o costeo final en vivo). */
@@ -2852,7 +2959,7 @@ export async function cerrar(id, opciones = {}) {
 
 // ─── Recalcular no enviadas ────────────────────────────────────────────────
 
-const CAMPOS_RECALCULAR = ["animales", "animal_en_pie", "servicio_por_animal", "tercero_id", "gastos", "retomas"];
+const CAMPOS_RECALCULAR = ["animales", "animal_en_pie", "servicio_por_animal", "tercero_id", "gastos", "retomas", "kilos_totales"];
 const CAMPOS_QUE_CAMBIAN_EL_GASTO = ["animales", "animal_en_pie", "servicio_por_animal", "gastos"];
 const ESTADOS_ENVIADOS = ["enviando", "enviada", "sin_confirmar"];
 const ESTADOS_RECOSTEABLES = new Set(["vinculada", "calculada", "error", "lista_para_enviar", "anulada", "simulada", "bloqueada"]);
@@ -2898,6 +3005,20 @@ export function armarPlanRecalcular({ cabecera, sedes, gastos = [], saldosAplica
     if (cambios[campo] === undefined) continue;
     if (!dineroValido(cambios[campo])) return { ok: false, resultado: "datos_invalidos" };
     aplicar[campo] = cambios[campo];
+  }
+  if (cambios.kilos_totales !== undefined) {
+    // null quita los kilos totales (vuelve el reparto por animales). Cambiarlos es como cambiar animales o gasto:
+    // sube la `orden_version`, marca `requiere_correccion` en las sedes ya enviadas y recostea las demás.
+    if (cambios.kilos_totales === null) {
+      aplicar.kilos_totales = null;
+    } else {
+      if (cabecera.especie !== "res") return { ok: false, resultado: "kilos_solo_res" };
+      try {
+        aplicar.kilos_totales = kilosTotalesTexto(cambios.kilos_totales);
+      } catch {
+        return { ok: false, resultado: "kilos_invalido" };
+      }
+    }
   }
   if (cambios.tercero_id !== undefined) {
     if (typeof cambios.tercero_id !== "string" || !cambios.tercero_id.trim()) return { ok: false, resultado: "datos_invalidos" };

@@ -49,3 +49,35 @@ test("guardarGastosPreliquidacion: el valor de cada fila pasa por preliqDinero",
   });
   assert.ok(mal.error);
 });
+
+// ─── kilos_totales (res) ───────────────────────────────────────────────────
+
+const crearPreliq = (extra) => correr(validators.crearPreliquidacion, { especie: "res", animales: 10, ...extra });
+
+test("kilos_totales: acepta número o texto > 0 con hasta dos decimales, y es opcional", () => {
+  assert.equal(crearPreliq({}).error, undefined);
+  assert.equal(crearPreliq({ kilos_totales: 2500 }).error, undefined);
+  assert.equal(crearPreliq({ kilos_totales: "2500.5" }).error, undefined);
+  assert.equal(crearPreliq({ kilos_totales: null }).error, undefined);
+});
+
+test("kilos_totales: rechaza cero, negativos, texto, más de dos decimales y valores fuera de NUMERIC(12,2)", () => {
+  for (const malo of [0, "0", -1, "-5", "abc", "", "10.123", 10.123, 1e10, "12345678901"]) {
+    assert.ok(crearPreliq({ kilos_totales: malo }).error, String(malo));
+  }
+});
+
+test("kilos_totales: en crear solo con especie res", () => {
+  const e = correr(validators.crearPreliquidacion, { especie: "cerdo", animales: 10, kilos_totales: 100 }).error;
+  assert.ok(e);
+  assert.match(e.message, /solo aplican a la preliquidación de res/);
+  assert.equal(correr(validators.crearPreliquidacion, { especie: "cerdo", animales: 10 }).error, undefined);
+});
+
+test("kilos_totales: se acepta al actualizar (null lo quita) y al recalcular", () => {
+  assert.equal(correr(validators.actualizarPreliquidacion, { kilos_totales: "100" }).error, undefined);
+  assert.equal(correr(validators.actualizarPreliquidacion, { kilos_totales: null }).error, undefined);
+  assert.ok(correr(validators.actualizarPreliquidacion, { kilos_totales: 0 }).error);
+  assert.equal(correr(validators.recalcularPreliquidacion, { cambios: { kilos_totales: 300 }, motivo: "ajuste" }).error, undefined);
+  assert.equal(correr(validators.recalcularPreliquidacion, { cambios: { kilos_totales: null }, motivo: "ajuste" }).error, undefined);
+});

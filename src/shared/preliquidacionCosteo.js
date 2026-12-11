@@ -140,6 +140,121 @@ export function montoSedes(sedesOrdenadas, { gastoTotalCent, animales }) {
   return resultado;
 }
 
+// ─── Reparto del gasto por kilos (res con `kilos_totales`) ─────────────────
+
+/**
+ * Kilos (texto o número, hasta 3 decimales) a milésimas de kilo enteras, sin float: lee los dígitos y, con más de
+ * tres decimales, redondea la mitad hacia afuera del cero mirando el cuarto. Es el mismo criterio de `aCentavos`.
+ * @param {string|number|bigint} valor kilos (no milésimas)
+ * @returns {bigint}
+ */
+export function aMilesimas(valor) {
+  if (typeof valor === "bigint") return valor * 1000n;
+  let texto;
+  if (typeof valor === "number") {
+    if (!Number.isFinite(valor) || Math.abs(valor) >= 1e15) throw new ErrorDatosCosteo(`kilos inválidos: ${String(valor)}`);
+    texto = valor.toFixed(6);
+  } else if (typeof valor === "string") {
+    texto = valor.trim();
+  } else {
+    throw new ErrorDatosCosteo(`kilos inválidos: ${String(valor)}`);
+  }
+  const m = /^([+-])?(\d*)(?:\.(\d*))?$/.exec(texto);
+  if (!m || (m[2] === "" && (m[3] === undefined || m[3] === ""))) {
+    throw new ErrorDatosCosteo(`kilos inválidos: ${JSON.stringify(valor)}`);
+  }
+  const entero = m[2] === "" ? "0" : m[2];
+  const fraccion = m[3] ?? "";
+  let milesimas = BigInt(entero) * 1000n + BigInt((fraccion + "000").slice(0, 3));
+  if (fraccion.length > 3 && fraccion[3] >= "5") milesimas += 1n;
+  return m[1] === "-" ? -milesimas : milesimas;
+}
+
+/** Milésimas de kilo -> texto con tres decimales (`"1234.500"`). */
+export function milesimasATexto(milesimas) {
+  const negativo = milesimas < 0n;
+  const abs = negativo ? -milesimas : milesimas;
+  return `${negativo ? "-" : ""}${abs / 1000n}.${(abs % 1000n).toString().padStart(3, "0")}`;
+}
+
+/**
+ * Reparte el gasto total entre las sedes de una preliquidación de res con `kilos_totales`: cada sede recibe
+ * `gasto x kilos_sede / kilos_totales`, con el MISMO redondeo acumulado de `montoSedes` (el objetivo acumulado
+ * en centavos menos lo ya asignado; sin sede que absorba el residuo y una sede ya enviada conserva su monto fijo).
+ *
+ * El denominador es `max(Σ kilos de las sedes, kilos_totales)`:
+ * - Faltan kilos (Σ < totales): se reparte `Σ / totales` del gasto. El resto (`gastoPendienteCent`, el gasto de los
+ *   kilos que no llegaron) NO se asigna a ninguna sede: solo se informa para cargarlo a mano en otra preliquidación.
+ * - Sobran kilos (Σ > totales): se reparte el 100 % del gasto en proporción a los kilos de cada sede sobre la suma
+ *   (`kilosExcedentesMil` lo informa; no bloquea).
+ * - Σ = totales: reparte el 100 %, la suma asignada es exactamente el gasto total.
+ *
+ * Las sedes `bloqueada` no reciben monto ni cuentan en la suma (como en `montoSedes`); un kilos ausente cuenta 0 y esa
+ * sede recibe 0.
+ *
+ * @param {Array<{sedeId: *, kilos?: string|number|null, bloqueada?: boolean, gastoSedeCentFijo?: bigint|null}>} sedesOrdenadas
+ * @param {{gastoTotalCent: bigint, kilosTotales: string|number}} opciones
+ * @returns {{porSede: Array<{sedeId: *, kilosMil: bigint, gastoSedeCent: bigint}>, kilosTotalesMil: bigint,
+ *   kilosRecibidosMil: bigint, kilosBaseMil: bigint, kilosPendientesMil: bigint, kilosExcedentesMil: bigint,
+ *   gastoAsignadoCent: bigint, gastoPendienteCent: bigint}}
+ */
+export function montoSedesPorKilos(sedesOrdenadas, { gastoTotalCent, kilosTotales }) {
+  const total = aBigIntEntero(gastoTotalCent, "gastoTotalCent");
+  const kilosTotalesMil = aMilesimas(kilosTotales);
+  if (kilosTotalesMil <= 0n) throw new ErrorDatosCosteo(`los kilos totales de la preliquidación deben ser mayores que cero: ${kilosTotales}`);
+
+  const sedes = sedesOrdenadas
+    .filter((s) => !s.bloqueada)
+    .map((s) => {
+      const kilosMil = s.kilos == null ? 0n : aMilesimas(s.kilos);
+      if (kilosMil < 0n) throw new ErrorDatosCosteo(`los kilos de la sede ${s.sedeId} no pueden ser negativos: ${s.kilos}`);
+      return { ...s, kilosMil };
+    });
+  const kilosRecibidosMil = sedes.reduce((suma, s) => suma + s.kilosMil, 0n);
+  const kilosBaseMil = kilosRecibidosMil > kilosTotalesMil ? kilosRecibidosMil : kilosTotalesMil;
+
+  // Monto fijo de las sedes que siguen: lo que ya no se puede tocar y debe caber en el gasto total.
+  const fijosPosteriores = new Array(sedes.length + 1).fill(0n);
+  for (let i = sedes.length - 1; i >= 0; i -= 1) {
+    const fijo = sedes[i].gastoSedeCentFijo;
+    fijosPosteriores[i] = fijosPosteriores[i + 1] + (fijo != null ? aBigIntEntero(fijo, "gastoSedeCentFijo") : 0n);
+  }
+
+  const porSede = [];
+  let acumuladoMil = 0n;
+  let asignado = 0n;
+  for (const [i, s] of sedes.entries()) {
+    acumuladoMil += s.kilosMil;
+    let gastoSedeCent;
+    if (s.gastoSedeCentFijo != null) {
+      gastoSedeCent = aBigIntEntero(s.gastoSedeCentFijo, "gastoSedeCentFijo");
+    } else {
+      gastoSedeCent = roundHalfAwayFromZero(acumuladoMil * total, kilosBaseMil) - asignado;
+      // Con montos fijos de por medio (sedes enviadas o con costeo vigente) el acumulado puede pasarse: una sede
+      // recalculada nunca recibe menos de 0 ni más de lo que queda del gasto total tras reservar los fijos que siguen.
+      if (total > 0n) {
+        const disponible = total - asignado - fijosPosteriores[i + 1];
+        if (gastoSedeCent > disponible) gastoSedeCent = disponible > 0n ? disponible : 0n;
+        if (gastoSedeCent < 0n) gastoSedeCent = 0n;
+      }
+    }
+    asignado += gastoSedeCent;
+    porSede.push({ sedeId: s.sedeId, kilosMil: s.kilosMil, gastoSedeCent });
+  }
+
+  const faltan = kilosRecibidosMil < kilosTotalesMil;
+  return {
+    porSede,
+    kilosTotalesMil,
+    kilosRecibidosMil,
+    kilosBaseMil,
+    kilosPendientesMil: faltan ? kilosTotalesMil - kilosRecibidosMil : 0n,
+    kilosExcedentesMil: kilosRecibidosMil > kilosTotalesMil ? kilosRecibidosMil - kilosTotalesMil : 0n,
+    gastoAsignadoCent: asignado,
+    gastoPendienteCent: faltan ? total - asignado : 0n,
+  };
+}
+
 // ─── Gasto total de la preliquidación ──────────────────────────────────────
 
 /**

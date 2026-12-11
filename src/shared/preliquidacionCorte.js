@@ -21,7 +21,7 @@
  *    recepciones ya vinculadas (si se restablece o se adelanta el corte y la ventana se
  *    acorta, una recepción ya vinculada quedaría fuera).
  *
- * Res: el corte manual mueve el instante de la liquidación, igual que en cerdo; no cierra el vínculo (vincula hasta
+ * Res y cerdo: el corte manual mueve el instante de la liquidación; no cierra el vínculo (vincula hasta
  * agotar los animales) y no hay ventana (`VENTANA_FIN_SIN_LIMITE`), así que nunca deja sedes fuera.
  */
 

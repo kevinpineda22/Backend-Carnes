@@ -115,3 +115,48 @@ test("entradas inválidas fallan: servicio real ausente o animales no positivos"
   assert.throws(() => compararAlterna({ sedesCalculadas: [], servicioReal: null, servicioAplicado: "1", animales: 10 }));
   assert.throws(() => compararAlterna({ sedesCalculadas: [], servicioReal: "1", servicioAplicado: "1", animales: 0 }));
 });
+
+// ─── Alterna en reparto por kilos (res con kilos_totales) ──────────────────
+
+test("alterna por kilos: la diferencia se reparte con los mismos kilos que calcular y lo que falta queda como no asignada", () => {
+  const sedes = [
+    sede({ id: 1, orden: 1, kilos: 300, gasto_sede: "450000.00" }),
+    sede({ id: 2, orden: 2, kilos: 200, gasto_sede: "300000.00" }),
+  ];
+  const r = compararAlterna({ sedesCalculadas: sedes, servicioReal: "700000", servicioAplicado: "500000", animales: 10, kilosTotales: "1000" });
+  assert.equal(r.diferenciaCent, 20_000_000n);
+  assert.deepEqual(r.porSede.map((s) => [s.sedeId, s.diferenciaCent, s.gastoSedeRealCent]), [
+    [1, 6_000_000n, 51_000_000n],
+    [2, 4_000_000n, 34_000_000n],
+  ]);
+  // Faltan 500 kg de 1000: la mitad de la diferencia no es de ninguna sede.
+  assert.equal(r.noAsignadaCent, 10_000_000n);
+  assert.equal(r.plan.no_asignada, "100000.00");
+});
+
+test("alterna por kilos: con kilos de más reparte el 100 % sobre la suma recibida (no_asignada 0)", () => {
+  const sedes = [
+    sede({ id: 1, orden: 1, kilos: 300, gasto_sede: "450000.00" }),
+    sede({ id: 2, orden: 2, kilos: 200, gasto_sede: "300000.00" }),
+  ];
+  const r = compararAlterna({ sedesCalculadas: sedes, servicioReal: "700000", servicioAplicado: "500000", animales: 10, kilosTotales: "400" });
+  assert.deepEqual(r.porSede.map((s) => s.diferenciaCent), [12_000_000n, 8_000_000n]);
+  assert.equal(r.noAsignadaCent, 0n);
+});
+
+test("alterna por kilos: una sede sin gasto guardado aún cuenta en la base y su parte queda no asignada; una bloqueada no", () => {
+  const sedes = [
+    sede({ id: 1, orden: 1, kilos: 250, gasto_sede: "375000.00" }),
+    sede({ id: 2, orden: 2, kilos: 250, gasto_sede: null, estado: "vinculada" }),
+    sede({ id: 3, orden: 3, kilos: 500, gasto_sede: null, estado: "bloqueada" }),
+  ];
+  const r = compararAlterna({ sedesCalculadas: sedes, servicioReal: "700000", servicioAplicado: "500000", animales: 10, kilosTotales: "500" });
+  assert.deepEqual(r.porSede.map((s) => [s.sedeId, s.diferenciaCent]), [[1, 10_000_000n]]);
+  assert.equal(r.noAsignadaCent, 10_000_000n);
+});
+
+test("alterna sin kilosTotales: sigue repartiendo por animales como antes", () => {
+  const sedes = [sede({ id: 1, orden: 1, animales: 4, kilos: 999 }), sede({ id: 2, orden: 2, animales: 6, kilos: 1 })];
+  const r = compararAlterna({ sedesCalculadas: sedes, servicioReal: "700000", servicioAplicado: "500000", animales: 10 });
+  assert.deepEqual(r.porSede.map((s) => s.diferenciaCent), [8_000_000n, 12_000_000n]);
+});

@@ -14,7 +14,7 @@
  * Puro: sin Supabase ni Express.
  */
 
-import { aCentavos, centavosATexto, montoSedes } from "./preliquidacionCosteo.js";
+import { aCentavos, centavosATexto, montoSedes, montoSedesPorKilos } from "./preliquidacionCosteo.js";
 import { corteEfectivo } from "./preliquidacionTiempo.js";
 
 /**
@@ -25,11 +25,14 @@ import { corteEfectivo } from "./preliquidacionTiempo.js";
  * @param {string|number} p.servicioReal servicio real cargado tarde (pesos)
  * @param {string|number} p.servicioAplicado servicio con el que se liquidó (pesos)
  * @param {number} p.animales animales declarados de la preliquidación
+ * @param {string|number|null} [p.kilosTotales] si viene (res con reparto por kilos), la diferencia se reparte por kilos
+ *   como en `calcular`: cada sede trae `kilos` y la base es el mayor entre los kilos recibidos y los totales. Lo que
+ *   corresponde a los kilos que faltan queda en `noAsignadaCent`.
  * @returns {{hayAlterna: boolean, servicioRealCent: bigint, servicioAplicadoCent: bigint,
  *   diferenciaCent: bigint, porSede: Array<{sedeId: *, gastoSedeAplicadoCent: bigint,
  *   gastoSedeRealCent: bigint, diferenciaCent: bigint}>, noAsignadaCent: bigint, plan: object}}
  */
-export function compararAlterna({ sedesCalculadas, servicioReal, servicioAplicado, animales }) {
+export function compararAlterna({ sedesCalculadas, servicioReal, servicioAplicado, animales, kilosTotales = null }) {
   if (servicioReal == null) throw new Error("servicioReal es obligatorio para comparar la alterna");
   if (servicioAplicado == null) throw new Error("servicioAplicado es obligatorio para comparar la alterna");
 
@@ -37,15 +40,26 @@ export function compararAlterna({ sedesCalculadas, servicioReal, servicioAplicad
   const servicioAplicadoCent = aCentavos(servicioAplicado);
   const diferenciaCent = servicioRealCent - servicioAplicadoCent;
 
-  const consideradas = [...(sedesCalculadas ?? [])]
-    .filter((s) => s.gasto_sede != null && s.estado !== "bloqueada")
-    .sort((a, b) => a.orden - b.orden);
+  const noBloqueadas = [...(sedesCalculadas ?? [])].filter((s) => s.estado !== "bloqueada").sort((a, b) => a.orden - b.orden);
+  const consideradas = noBloqueadas.filter((s) => s.gasto_sede != null);
 
-  // montoSedes valida animales > 0 y que las sedes no excedan los animales declarados.
-  const reparto = montoSedes(
-    consideradas.map((s) => ({ sedeId: s.id, animales: s.animales })),
-    { gastoTotalCent: diferenciaCent, animales },
-  );
+  let reparto;
+  if (kilosTotales != null) {
+    // Por kilos la base cuenta los kilos de TODAS las sedes no bloqueadas (como `calcular`), también las que aún no
+    // tienen gasto guardado: su parte no se atribuye a nadie y cae en `noAsignadaCent`, igual que los kilos faltantes.
+    const porKilos = montoSedesPorKilos(
+      noBloqueadas.map((s) => ({ sedeId: s.id, kilos: s.kilos })),
+      { gastoTotalCent: diferenciaCent, kilosTotales },
+    );
+    const montoDe = new Map(porKilos.porSede.map((m) => [String(m.sedeId), m.gastoSedeCent]));
+    reparto = consideradas.map((s) => ({ sedeId: s.id, gastoSedeCent: montoDe.get(String(s.id)) }));
+  } else {
+    // montoSedes valida animales > 0 y que las sedes no excedan los animales declarados.
+    reparto = montoSedes(
+      consideradas.map((s) => ({ sedeId: s.id, animales: s.animales })),
+      { gastoTotalCent: diferenciaCent, animales },
+    );
+  }
 
   const porSede = consideradas.map((s, i) => {
     const aplicado = aCentavos(s.gasto_sede);

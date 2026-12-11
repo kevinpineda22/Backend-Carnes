@@ -598,3 +598,33 @@ for (const [nombre, manejador] of [
     assert.match(r.aviso.mensaje, /próxima corrida/);
   });
 }
+
+test("alterna en res con kilos_totales: registrarAlterna reparte por kilos y el correo lleva el no_asignada de los kilos que faltan", async () => {
+  const { deps, reg } = armar({
+    cab: liquidada({ servicio: "700000.00", servicio_at: A_LAS_2140, kilos_totales: "1000.00" }),
+    sedes: [sede({ id: 11, orden: 1, kilos: 300 }), sede({ id: 12, orden: 2, kilos: 200, gasto_sede: "5700000.00" })],
+  });
+  const r = await Alterna.registrarAlterna(1, deps);
+  assert.equal(r.resultado, "ok");
+  assert.deepEqual(reg.rpcs[0].args.p_por_sede.map((s) => [s.sede_id, s.diferencia]), [[11, "60000.00"], [12, "40000.00"]]);
+  assert.equal(reg.alertas[0].detalle.no_asignada, "100000.00");
+});
+
+test("alterna: leerDb trae los kilos de cada sede (carne + adicional, sin vísceras) cuando la res reparte por kilos", async () => {
+  tablas = {
+    carnes_preliquidaciones: [liquidada({ servicio: "700000.00", servicio_at: A_LAS_2140, kilos_totales: "1000.00" })],
+    carnes_preliquidacion_sedes: [sede({ id: 11, recepcion_id: 101, orden: 1 }), sede({ id: 12, recepcion_id: 102, orden: 2, gasto_sede: "5700000.00" })],
+    carnes_preliquidacion_saldos: [],
+    carnes_preliquidacion_alternas: [],
+    carnes_recepcion_items: [
+      { recepcion_id: 101, tipo: "carne", cantidad: "250.5" },
+      { recepcion_id: 101, tipo: "adicional", cantidad: "49.5" },
+      { recepcion_id: 101, tipo: "vicera", cantidad: "40" },
+      { recepcion_id: 102, tipo: "carne", cantidad: "200" },
+    ],
+  };
+  rpcs = [];
+  const r = await Alterna.registrarAlterna(1, { rpc: async (n, a) => (rpcs.push({ n, a }), { resultado: "ok", alterna_id: 1 }), encolar: async () => ({ ok: true }), log: silencio });
+  assert.equal(r.resultado, "ok");
+  assert.deepEqual(rpcs[0].a.p_por_sede.map((s) => [s.sede_id, s.diferencia]), [[11, "60000.00"], [12, "40000.00"]]);
+});

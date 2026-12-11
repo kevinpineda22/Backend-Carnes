@@ -77,6 +77,21 @@ export const AVISO_SERVICIO_DESBLOQUEO = Object.freeze({
     "se aplicará como servicio de la primera liquidación y no genera liquidación alterna.",
 });
 
+const T_ITEMS = "carnes_recepcion_items";
+
+/** Misma regla que `repartePorKilos` del modelo de preliquidaciones (no se importa para evitar el ciclo). */
+const repartePorKilosAlterna = (cabecera) =>
+  cabecera?.especie === "res" && cabecera.kilos_totales != null && Number(cabecera.kilos_totales) > 0;
+
+/** Kilos de una sede: carne + adicional de su recepción (sin vísceras), a 3 decimales como el consolidado. */
+function kilosDeSede(sede, items) {
+  if (sede.recepcion_id == null) return null;
+  const suma = items
+    .filter((i) => String(i.recepcion_id) === String(sede.recepcion_id) && (i.tipo === "carne" || i.tipo === "adicional"))
+    .reduce((a, i) => a + Number(i.cantidad), 0);
+  return Math.round(suma * 1000) / 1000;
+}
+
 async function leerDb(id) {
   const { data: cabecera, error } = await supabase.from(T_PRELIQ).select("*").eq("id", id).maybeSingle();
   if (error) throw new Error(`Error al leer la preliquidación: ${error.message}`);
@@ -93,7 +108,17 @@ async function leerDb(id) {
   for (const [nombre, r] of [["las sedes", sedes], ["los saldos", saldos], ["las preliquidaciones abiertas", abiertas], ["la alterna", alterna]]) {
     if (r.error) throw new Error(`Error al leer ${nombre}: ${r.error.message}`);
   }
-  return { cabecera, sedes: sedes.data || [], saldos: saldos.data || [], abiertas: abiertas.data || [], alterna: alterna.data ?? null };
+  const listaSedes = sedes.data || [];
+  // Res con reparto por kilos: la alterna se reparte con los mismos kilos de cada sede que usa `calcular`.
+  if (repartePorKilosAlterna(cabecera) && listaSedes.length) {
+    const ids = listaSedes.map((s) => s.recepcion_id).filter((r) => r != null);
+    const { data: items, error: errorItems } = ids.length
+      ? await supabase.from(T_ITEMS).select("recepcion_id, tipo, cantidad").in("recepcion_id", ids)
+      : { data: [], error: null };
+    if (errorItems) throw new Error(`Error al leer los renglones de las recepciones: ${errorItems.message}`);
+    for (const s of listaSedes) s.kilos = kilosDeSede(s, items || []);
+  }
+  return { cabecera, sedes: listaSedes, saldos: saldos.data || [], abiertas: abiertas.data || [], alterna: alterna.data ?? null };
 }
 
 async function rpcDb(nombre, args) {
@@ -147,6 +172,7 @@ export async function registrarAlterna(id, { por = null, leer = leerDb, rpc = rp
       servicioReal: cabecera.servicio,
       servicioAplicado: cabecera.servicio_aplicado,
       animales: Number(cabecera.animales),
+      kilosTotales: repartePorKilosAlterna(cabecera) ? cabecera.kilos_totales : null,
     });
 
     // Con diferencia 0 igual se planea el saldo: si un servicio tardío anterior dejó un saldo vigente y el

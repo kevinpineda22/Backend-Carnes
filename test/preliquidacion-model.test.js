@@ -9,6 +9,10 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 const RAIZ = fileURLToPath(new URL("../src/", import.meta.url));
 const url = (p) => pathToFileURL(RAIZ + p).href;
 
+// Res y cerdo vinculan hasta agotar los animales (sin ventana ni cierre por corte). Los tests de la ventana y del
+// cierre por corte, que siguen vigentes en el código, usan una especie ficticia que no tiene esa regla.
+const ESPECIE_CON_VENTANA = "especie_con_ventana";
+
 // ─── Supabase falso ────────────────────────────────────────────────────────
 
 let tablas = {};
@@ -244,7 +248,7 @@ const filaSede = (extra) => ({
 
 test("armarPlanVincular: primera sede de una preliquidación sin iniciar fija la ventana", () => {
   const r = Modelo.armarPlanVincular({
-    cabecera: cabecera({ especie: "cerdo", fecha_primer_ingreso: null, ventana_fin: null }),
+    cabecera: cabecera({ especie: ESPECIE_CON_VENTANA, fecha_primer_ingreso: null, ventana_fin: null }),
     recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: "2026-11-23T15:00:00.000Z", animales: 4 },
     sedes: [],
   });
@@ -345,8 +349,8 @@ test("vincularRecepcion: sin preliquidación abierta de la especie no llama a la
 });
 
 test("vincularRecepcion: fuera de ventana no llama a la RPC", async () => {
-  tablas.carnes_preliquidaciones[0].especie = "cerdo"; // el corte automático y la ventana son de cerdo (res no los tiene)
-  tablas.carnes_recepciones[0].especie = "cerdo";
+  tablas.carnes_preliquidaciones[0].especie = ESPECIE_CON_VENTANA; // la ventana solo rige para una especie sin la regla "hasta agotar" (res y cerdo no la tienen)
+  tablas.carnes_recepciones[0].especie = ESPECIE_CON_VENTANA;
   tablas.carnes_recepciones[0].fecha_ingreso = "2026-12-30";
   await falla(() => Modelo.vincularRecepcion(101), 422, "fuera_ventana");
   assert.equal(rpcs.length, 0);
@@ -538,14 +542,14 @@ test("leerPendientesAlCrear: solo las cerradas después del corte de la anterior
 
 test("leerPendientesAlCrear: sin preliquidación anterior, cerdo: solo las de hoy (Bogotá)", async () => {
   const ahora = new Date("2026-11-28T19:10:00.000Z");
-  tablas.carnes_preliquidaciones = [cabecera({ id: 1, especie: "cerdo", fecha_primer_ingreso: null, ventana_fin: null })];
+  tablas.carnes_preliquidaciones = [cabecera({ id: 1, especie: ESPECIE_CON_VENTANA, fecha_primer_ingreso: null, ventana_fin: null })];
   tablas.carnes_recepciones = [
-    recepcion({ especie: "cerdo", id: 300, fecha_ingreso: "2026-11-28", recibido_at: "2026-11-28T13:00:00.000Z" }),
+    recepcion({ especie: ESPECIE_CON_VENTANA, id: 300, fecha_ingreso: "2026-11-28", recibido_at: "2026-11-28T13:00:00.000Z" }),
     // Ayer: su corte (27/11 21:30) ya pasó; el vínculo la rechazaría, así que ni se lee.
-    recepcion({ especie: "cerdo", id: 302, fecha_ingreso: "2026-11-27", recibido_at: "2026-11-27T18:00:00.000Z" }),
-    recepcion({ especie: "cerdo", id: 301, fecha_ingreso: "2026-11-10", recibido_at: "2026-11-10T13:00:00.000Z" }),
+    recepcion({ especie: ESPECIE_CON_VENTANA, id: 302, fecha_ingreso: "2026-11-27", recibido_at: "2026-11-27T18:00:00.000Z" }),
+    recepcion({ especie: ESPECIE_CON_VENTANA, id: 301, fecha_ingreso: "2026-11-10", recibido_at: "2026-11-10T13:00:00.000Z" }),
   ];
-  const ids = (await Modelo.leerPendientesAlCrear(cabecera({ id: 1, especie: "cerdo", fecha_primer_ingreso: null }), { ahora })).map((r) => r.id);
+  const ids = (await Modelo.leerPendientesAlCrear(cabecera({ id: 1, especie: ESPECIE_CON_VENTANA, fecha_primer_ingreso: null }), { ahora })).map((r) => r.id);
   assert.deepEqual(ids, [300]);
 });
 
@@ -609,7 +613,7 @@ test("actualizar: reducir animales por debajo de lo ya consumido es 409", async 
 });
 
 test("actualizar: servicio va por la RPC con corte, desbloqueo y fecha de primer ingreso", async () => {
-  tablas.carnes_preliquidaciones[0].especie = "cerdo"; // el corte automático y la ventana son de cerdo (res no los tiene)
+  tablas.carnes_preliquidaciones[0].especie = "cerdo"; // la ventana solo rige para una especie sin la regla "hasta agotar" (res y cerdo no la tienen)
   respuestasRpc = [{ resultado: "ok", congelada: false, desbloqueo: false }];
   const r = await Modelo.actualizar(1, { servicio: 700000 }, { por: "ana@x.co" });
   assert.equal(rpcs[0].nombre, "carnes_preliq_actualizar_servicio");
@@ -1085,7 +1089,7 @@ test("[M5] obtener expone siesa_activo según CARNES_SIESA_ACTIVO (true y false)
 const AHORA_CORTE = new Date("2026-11-23T15:00:00.000Z"); // 10:00 Bogotá del 23-nov; corte automático = 2026-11-24T02:30Z
 
 test("fijarCorte: valida, llama a la RPC con versiones, corte automático y ventana, y devuelve la preliquidación", async () => {
-  tablas.carnes_preliquidaciones[0].especie = "cerdo"; // el corte automático y la ventana son de cerdo (res no los tiene)
+  tablas.carnes_preliquidaciones[0].especie = ESPECIE_CON_VENTANA; // la ventana solo rige para una especie sin la regla "hasta agotar" (res y cerdo no la tienen)
   const r = await Modelo.fijarCorte(1, "2026-11-24T18:00:00-05:00", { por: "ana@x.co", ahora: AHORA_CORTE });
   const llamadas = rpcs.filter((x) => x.nombre === "carnes_preliq_fijar_corte");
   assert.equal(llamadas.length, 1);
@@ -1103,7 +1107,7 @@ test("fijarCorte: valida, llama a la RPC con versiones, corte automático y vent
 });
 
 test("fijarCorte: null restablece (p_corte NULL) y la ventana vuelve a la de 2 días", async () => {
-  tablas.carnes_preliquidaciones[0].especie = "cerdo"; // el corte automático y la ventana son de cerdo (res no los tiene)
+  tablas.carnes_preliquidaciones[0].especie = ESPECIE_CON_VENTANA; // la ventana solo rige para una especie sin la regla "hasta agotar" (res y cerdo no la tienen)
   tablas.carnes_preliquidaciones[0].corte_manual = "2026-11-26T15:00:00+00:00";
   tablas.carnes_preliquidaciones[0].ventana_fin = "2026-11-27T04:59:59.999Z";
   await Modelo.fijarCorte(1, null, { ahora: AHORA_CORTE });
@@ -1113,7 +1117,7 @@ test("fijarCorte: null restablece (p_corte NULL) y la ventana vuelve a la de 2 d
 });
 
 test("fijarCorte: una regla de negocio rechaza SIN llamar a la RPC (pasado, tope, formato, congelada)", async () => {
-  tablas.carnes_preliquidaciones[0].especie = "cerdo"; // el corte automático y la ventana son de cerdo (res no los tiene)
+  tablas.carnes_preliquidaciones[0].especie = "cerdo"; // la ventana solo rige para una especie sin la regla "hasta agotar" (res y cerdo no la tienen)
   await falla(() => Modelo.fijarCorte(1, "2026-11-23T09:00:00-05:00", { ahora: AHORA_CORTE }), 422, "corte_pasado");
   await falla(() => Modelo.fijarCorte(1, "2026-12-30T09:00:00-05:00", { ahora: AHORA_CORTE }), 422, "corte_excede_limite");
   await falla(() => Modelo.fijarCorte(1, "mañana", { ahora: AHORA_CORTE }), 422, "corte_invalido");
@@ -1123,7 +1127,7 @@ test("fijarCorte: una regla de negocio rechaza SIN llamar a la RPC (pasado, tope
 });
 
 test("fijarCorte: si el cambio dejaría fuera una recepción ya vinculada, 409 y sin RPC", async () => {
-  tablas.carnes_preliquidaciones[0].especie = "cerdo"; // el corte automático y la ventana son de cerdo (res no los tiene)
+  tablas.carnes_preliquidaciones[0].especie = ESPECIE_CON_VENTANA; // la ventana solo rige para una especie sin la regla "hasta agotar" (res y cerdo no la tienen)
   tablas.carnes_preliquidaciones[0].corte_manual = "2026-11-26T15:00:00+00:00";
   tablas.carnes_preliquidaciones[0].ventana_fin = "2026-11-27T04:59:59.999Z";
   tablas.carnes_preliquidacion_sedes = [sede({ id: 11, recepcion_id: 101 })];
@@ -1133,7 +1137,7 @@ test("fijarCorte: si el cambio dejaría fuera una recepción ya vinculada, 409 y
 });
 
 test("fijarCorte: carrera con la corrida (version_cambiada) relee y reintenta; a la tercera es 409", async () => {
-  tablas.carnes_preliquidaciones[0].especie = "cerdo"; // el corte automático y la ventana son de cerdo (res no los tiene)
+  tablas.carnes_preliquidaciones[0].especie = "cerdo"; // la ventana solo rige para una especie sin la regla "hasta agotar" (res y cerdo no la tienen)
   respuestasRpc = [{ resultado: "version_cambiada" }, { resultado: "ok" }];
   await Modelo.fijarCorte(1, "2026-11-24T18:00:00-05:00", { ahora: AHORA_CORTE });
   assert.equal(rpcs.filter((x) => x.nombre === "carnes_preliq_fijar_corte").length, 2);
@@ -1145,7 +1149,7 @@ test("fijarCorte: carrera con la corrida (version_cambiada) relee y reintenta; a
 });
 
 test("fijarCorte: la RPC manda bajo el lock (ya_liquidada, corte_pasado, corte_sin_primer_ingreso) y se traduce a HTTP", async () => {
-  tablas.carnes_preliquidaciones[0].especie = "cerdo"; // el corte automático y la ventana son de cerdo (res no los tiene)
+  tablas.carnes_preliquidaciones[0].especie = "cerdo"; // la ventana solo rige para una especie sin la regla "hasta agotar" (res y cerdo no la tienen)
   for (const [resultado, estado] of [
     ["ya_liquidada", 409],
     ["no_abierta", 409],
@@ -1160,7 +1164,7 @@ test("fijarCorte: la RPC manda bajo el lock (ya_liquidada, corte_pasado, corte_s
 });
 
 test("obtener expone el corte efectivo y si es manual", async () => {
-  tablas.carnes_preliquidaciones[0].especie = "cerdo"; // el corte automático y la ventana son de cerdo (res no los tiene)
+  tablas.carnes_preliquidaciones[0].especie = "cerdo"; // la ventana solo rige para una especie sin la regla "hasta agotar" (res y cerdo no la tienen)
   const auto = await Modelo.obtener(1);
   assert.equal(auto.corte, "2026-11-24T02:30:00.000Z");
   assert.equal(auto.corte_automatico, "2026-11-24T02:30:00.000Z");
@@ -1188,7 +1192,7 @@ test("actualizar servicio: p_corte es el corte efectivo (el manual, si lo hay)",
 
 test("armarPlanVincular: con corte manual posterior la ventana del plan llega al fin del día del corte", () => {
   const r = Modelo.armarPlanVincular({
-    cabecera: cabecera({ especie: "cerdo", corte_manual: "2026-11-27T15:00:00+00:00" }),
+    cabecera: cabecera({ especie: ESPECIE_CON_VENTANA, corte_manual: "2026-11-27T15:00:00+00:00" }),
     recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: "2026-11-23T15:00:00.000Z", animales: 4 },
     sedes: [],
   });
@@ -1201,14 +1205,14 @@ test("armarPlanVincular: con corte manual posterior la ventana del plan llega al
 const LIQUIDADA = "2026-11-27T02:30:00.000Z";
 const cabeceraCerdoLiquidada = (extra = {}) =>
   cabecera({
-    especie: "cerdo",
+    especie: ESPECIE_CON_VENTANA,
     fecha_primer_ingreso: "2026-11-26",
     ventana_fin: "2026-11-28T04:59:59.999Z",
     liquidada_at: LIQUIDADA,
     ...extra,
   });
 const recepcionAnterior = (extra = {}) => ({
-  id: 215, fechaIngreso: "2026-11-25", recibidoAt: "2026-11-25T15:00:00.000Z", animales: 4, especie: "cerdo", ...extra,
+  id: 215, fechaIngreso: "2026-11-25", recibidoAt: "2026-11-25T15:00:00.000Z", animales: 4, especie: ESPECIE_CON_VENTANA, ...extra,
 });
 
 test("armarPlanVincular: con permitirAnterior una liquidada acepta ingreso previo sin mover fecha ni ventana", () => {
@@ -1285,7 +1289,7 @@ test("armarPlanVincular: la sede anterior entra como vinculada tardía sin tocar
 
 test("vincularRecepcion: con permitirAnterior llama a la RPC con anterior:true; sin ella no", async () => {
   tablas.carnes_preliquidaciones = [cabeceraCerdoLiquidada()];
-  tablas.carnes_recepciones = [recepcion({ id: 215, especie: "cerdo", fecha_ingreso: "2026-11-25", novillos: 4, preliquidacion_id: null })];
+  tablas.carnes_recepciones = [recepcion({ id: 215, especie: ESPECIE_CON_VENTANA, fecha_ingreso: "2026-11-25", novillos: 4, preliquidacion_id: null })];
   respuestasRpc = [{ resultado: "vinculada", preliquidacion_id: 1, restantes: 6 }];
   await Modelo.vincularRecepcion(215, { preliquidacionId: 1, permitirAnterior: true });
   assert.equal(rpcs[0].nombre, "carnes_preliq_vincular");
@@ -1317,7 +1321,7 @@ test("armarPlanVincular res: ventana sin límite y sin auto_instante, aunque el 
   }
 });
 
-test("armarPlanVincular res: primera sede fija el primer ingreso; el resto del contrato de cerdo (auto_instante) no cambia", () => {
+test("armarPlanVincular res: primera sede fija el primer ingreso; una especie sin la regla `hasta agotar` conserva auto_instante", () => {
   const res = Modelo.armarPlanVincular({
     cabecera: cabecera({ fecha_primer_ingreso: null, ventana_fin: null }),
     recepcion: RECEPCION_PLAN,
@@ -1326,13 +1330,22 @@ test("armarPlanVincular res: primera sede fija el primer ingreso; el resto del c
   });
   assert.equal(res.plan.fecha_primer_ingreso, "2026-11-23");
   assert.equal(res.plan.mueve_fecha, true);
+  const conCorte = Modelo.armarPlanVincular({
+    cabecera: cabecera({ especie: ESPECIE_CON_VENTANA }),
+    recepcion: { ...RECEPCION_PLAN, especie: ESPECIE_CON_VENTANA },
+    sedes: [],
+    instante: "2026-11-23T15:00:00.000Z",
+  });
+  assert.equal(conCorte.plan.auto_instante, "2026-11-23T15:00:00.000Z");
+  // Cerdo vincula hasta agotar, como res: sin auto_instante y con la ventana sin límite.
   const cerdo = Modelo.armarPlanVincular({
     cabecera: cabecera({ especie: "cerdo" }),
     recepcion: { ...RECEPCION_PLAN, especie: "cerdo" },
     sedes: [],
     instante: "2026-11-23T15:00:00.000Z",
   });
-  assert.equal(cerdo.plan.auto_instante, "2026-11-23T15:00:00.000Z");
+  assert.equal("auto_instante" in cerdo.plan, false);
+  assert.equal(cerdo.plan.ventana_fin, "9999-12-31T23:59:59.999Z");
 });
 
 test("armarPlanVincular res: un ingreso anterior a una liquidada (hasta 2 días) lleva anterior:true sin ser manual", () => {
@@ -1407,7 +1420,7 @@ test("fijarCorte res: mismas reglas de cierre que cerdo (tope 7 días sobre el a
   await falla(() => Modelo.fijarCorte(1, "2026-12-30T09:00:00-05:00", { ahora: AHORA_CORTE }), 422, "corte_excede_limite");
 });
 
-test("leerPendientesAlCrear res: también las de un ingreso anterior a hoy (el corte ya no cierra el vínculo); cerdo, solo las de hoy", async () => {
+test("leerPendientesAlCrear res y cerdo: también las de un ingreso anterior a hoy (el corte ya no cierra el vínculo); una especie con corte, solo las de hoy", async () => {
   const ahora = new Date("2026-11-28T19:10:00.000Z");
   tablas.carnes_preliquidaciones = [cabecera({ id: 1, fecha_primer_ingreso: null, ventana_fin: null })];
   tablas.carnes_recepciones = [
@@ -1418,8 +1431,12 @@ test("leerPendientesAlCrear res: también las de un ingreso anterior a hoy (el c
   const res = (await Modelo.leerPendientesAlCrear(cabecera({ id: 1, fecha_primer_ingreso: null }), { ahora })).map((r) => r.id);
   assert.deepEqual(res.sort(), [300, 302]);
   tablas.carnes_recepciones.forEach((r) => { r.especie = "cerdo"; });
+  // Incidente de dic-2026: las del día anterior no las tomaba la preliquidación de cerdo creada después.
   const cerdo = (await Modelo.leerPendientesAlCrear(cabecera({ id: 1, especie: "cerdo", fecha_primer_ingreso: null }), { ahora })).map((r) => r.id);
-  assert.deepEqual(cerdo, [300]);
+  assert.deepEqual(cerdo.sort(), [300, 302]);
+  tablas.carnes_recepciones.forEach((r) => { r.especie = ESPECIE_CON_VENTANA; });
+  const conCorte = (await Modelo.leerPendientesAlCrear(cabecera({ id: 1, especie: ESPECIE_CON_VENTANA, fecha_primer_ingreso: null }), { ahora })).map((r) => r.id);
+  assert.deepEqual(conCorte, [300]);
 });
 
 test("crear res: las recepciones cerradas antes de que existiera la preliquidación se vinculan en el acto, el orden por fecha lo da la consulta", async () => {

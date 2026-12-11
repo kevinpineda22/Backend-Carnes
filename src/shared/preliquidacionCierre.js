@@ -9,7 +9,7 @@ import { aCentavos, centavosATexto } from "./preliquidacionCosteo.js";
  *    las acepta) pero no deja trabajo pendiente ni envíos en vuelo, que quedarían huérfanos
  *    porque una preliquidación cerrada ya no se procesa.
  *
- * El monto no asignado (animales que nunca llegaron) es el gasto total aplicado menos lo
+ * El monto no asignado (animales, o kilos en el reparto por kilos de res, que nunca llegaron) es el gasto total aplicado menos lo
  * asignado a las sedes enviadas, en centavos exactos.
  */
 

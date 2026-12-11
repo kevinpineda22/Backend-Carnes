@@ -11,7 +11,7 @@
  * Res (ver `vinculaHastaAgotar`): ni el corte ni la ventana cierran el vínculo; la preliquidación recibe talleres
  * hasta agotar sus animales. `elegirPreliquidacion` toma la abierta más antigua que aún tiene animales por
  * vincular (`restantes > 0`); si todas están completas, la más antigua (el taller queda en desborde, como siempre).
- * El corte de res solo decide cuándo se liquida.
+ * El corte de res y de cerdo solo decide cuándo se liquida.
  */
 
 import {
@@ -45,7 +45,7 @@ export function corteResultanteDelVinculo(preliq, fechaIngreso) {
  * ¿El corte de la preliquidación ya cerró el vínculo automático para este instante? El instante igual al
  * corte ya está cerrado: a partir de ahí la corrida programada liquida (`debeLiquidar`).
  *
- * Res nunca está cerrada por el corte: vincula hasta agotar sus animales (`vinculaHastaAgotar`).
+ * Res y cerdo nunca están cerradas por el corte: vinculan hasta agotar sus animales (`vinculaHastaAgotar`).
  *
  * Con `fechaIngreso` se mide contra el corte que RESULTA del vínculo (`corteResultanteDelVinculo`): una
  * preliquidación sin iniciar, o que se adelantaría a un ingreso anterior, tendría el corte de esa fecha, y una
@@ -108,7 +108,7 @@ const porInicio = (a, b) =>
   a.fecha_primer_ingreso < b.fecha_primer_ingreso ? -1 : a.fecha_primer_ingreso > b.fecha_primer_ingreso ? 1 : a.id - b.id;
 
 /**
- * Elección para las especies que vinculan hasta agotar los animales (res; sin corte ni ventana que cierren). Entre las
+ * Elección para las especies que vinculan hasta agotar los animales (res y cerdo; sin corte ni ventana que cierren). Entre las
  * abiertas que admiten la fecha de ingreso (una ya liquidada solo acepta un ingreso anterior dentro de
  * `DIAS_ANTERIOR_MAX`; uno posterior entra siempre), elige la más antigua con animales por vincular. Una sin
  * iniciar va después de las iniciadas. Con todas completas (`restantes` 0) se elige la más antigua: la recepción
@@ -163,8 +163,8 @@ export function esIngresoAnteriorPermitido({ fechaPrimerIngreso, fechaIngreso, d
 /**
  * Inicio y fin de ventana tras vincular una recepción: el primer ingreso los fija;
  * un ingreso más temprano los adelanta solo si todavía no se liquidó. Con `corteManual`
- * la ventana llega al menos hasta el fin del día de ese corte (`ventanaConCorte`). Res no tiene ventana
- * (`VENTANA_FIN_SIN_LIMITE`) y siempre acepta, aun ya liquidada, un ingreso anterior dentro de `DIAS_ANTERIOR_MAX`
+ * la ventana llega al menos hasta el fin del día de ese corte (`ventanaConCorte`). Res y cerdo no tienen ventana
+ * (`VENTANA_FIN_SIN_LIMITE`; igual cerdo) y siempre acepta, aun ya liquidada, un ingreso anterior dentro de `DIAS_ANTERIOR_MAX`
  * (liquida con el primer taller, y un taller de un día previo puede cerrarse después).
  *
  * Con `permitirAnterior` (solo el vínculo manual del admin) una preliquidación YA liquidada acepta un

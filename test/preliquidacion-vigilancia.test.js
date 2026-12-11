@@ -12,9 +12,10 @@ const { escanearVentanas } = await import("../src/models/PreliquidacionVigilanci
 const silencio = { info() {}, warn() {}, error() {} };
 const AHORA = new Date("2026-11-26T15:00:00Z");
 
+// Res y cerdo vinculan hasta agotar los animales y no tienen ventana: la alerta solo aplica a una especie con ventana.
 const preliq = (extra = {}) => ({
   id: 1,
-  especie: "cerdo",
+  especie: "especie_con_ventana",
   estado: "abierta",
   restantes: 4,
   ventana_fin: "2026-11-25T04:59:59.999Z",
@@ -222,4 +223,17 @@ test("las lecturas piden solo corridas ok, no dry_run, terminadas en la última 
     log: silencio,
   });
   assert.equal(filtro.desde.toISOString(), "2026-11-24T02:45:00.000Z");
+});
+
+test("res y cerdo no tienen ventana: no hay alerta de ventana vencida aunque haya animales sin asignar", async () => {
+  const alertas = [];
+  const r = await escanearVentanas({
+    ahora: AHORA,
+    leerAbiertas: async () => [preliq({ id: 1, especie: "cerdo" }), preliq({ id: 2, especie: "res" })],
+    encolar: async (a) => (alertas.push(a), { ok: true }),
+    marcarAviso: async () => assert.fail("no debe marcar"),
+    log: silencio,
+  });
+  assert.equal(alertas.length, 0);
+  assert.deepEqual(r.vencidas, []);
 });

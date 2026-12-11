@@ -1,6 +1,10 @@
 // 048: el corte cierra el vínculo automático de la preliquidación, se puede extender el corte de una
 // liquidada y el barrido vincula las recepciones pendientes. Modelo con Supabase falso (mock.module;
 // npm test corre con --experimental-test-module-mocks). Sin red ni base real.
+//
+// Desde dic-2026 res y cerdo vinculan hasta agotar los animales y el corte ya no cierra el vínculo (ver
+// preliquidacion-res-sin-corte.test.js y el final de este archivo). La regla de cierre por corte sigue en el código
+// (y en la RPC, vía `auto_instante`) para una especie que no vincule hasta agotar: se prueba con una especie ficticia.
 import test, { mock, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { pathToFileURL, fileURLToPath } from "node:url";
@@ -55,10 +59,12 @@ const Modelo = await import(url("models/Preliquidacion.model.js"));
 
 // ─── Fixtures ──────────────────────────────────────────────────────────────
 
+const ESPECIE_CON_CORTE = "especie_con_corte";
+
 // Preliquidación de res: primer ingreso 23-nov, corte automático 23-nov 21:30 Bogotá = 24-nov 02:30Z.
 const cabecera = (extra = {}) => ({
   id: 1,
-  especie: "cerdo",
+  especie: ESPECIE_CON_CORTE,
   estado: "abierta",
   animales: 20,
   animal_en_pie: "1000000.00",
@@ -75,7 +81,7 @@ const cabecera = (extra = {}) => ({
 
 const recepcion = (extra = {}) => ({
   id: 101,
-  especie: "cerdo",
+  especie: ESPECIE_CON_CORTE,
   fecha_ingreso: "2026-11-23",
   recibido_at: "2026-11-23T15:00:00.000Z", // 10:00 Bogotá, antes del corte
   novillos: "4.00",
@@ -116,7 +122,7 @@ const falla = async (fn, estado, codigo) => {
 test("armarPlanVincular: con instante antes del corte el plan lleva auto_instante para que la RPC lo revalide", () => {
   const r = Modelo.armarPlanVincular({
     cabecera: cabecera(),
-    recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: ANTES, animales: 4, especie: "cerdo" },
+    recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: ANTES, animales: 4, especie: ESPECIE_CON_CORTE },
     sedes: [],
     instante: ANTES,
   });
@@ -127,7 +133,7 @@ test("armarPlanVincular: con instante antes del corte el plan lleva auto_instant
 test("armarPlanVincular: sin instante (vínculo manual) el plan no lleva auto_instante", () => {
   const r = Modelo.armarPlanVincular({
     cabecera: cabecera(),
-    recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: ANTES, animales: 4, especie: "cerdo" },
+    recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: ANTES, animales: 4, especie: ESPECIE_CON_CORTE },
     sedes: [],
   });
   assert.equal(r.ok, true);
@@ -138,7 +144,7 @@ test("armarPlanVincular: instante en o después del corte efectivo => corte_cerr
   for (const instante of ["2026-11-24T02:30:00.000Z", DESPUES]) {
     const r = Modelo.armarPlanVincular({
       cabecera: cabecera(),
-      recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: instante, animales: 4, especie: "cerdo" },
+      recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: instante, animales: 4, especie: ESPECIE_CON_CORTE },
       sedes: [],
       instante,
     });
@@ -405,7 +411,7 @@ test("armarPlanVincular: preliquidación sin iniciar + recepción cerrada tras e
   const armar = (instante) =>
     Modelo.armarPlanVincular({
       cabecera: sinIniciar,
-      recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: instante, animales: 4, especie: "cerdo" },
+      recepcion: { id: 101, fechaIngreso: "2026-11-23", recibidoAt: instante, animales: 4, especie: ESPECIE_CON_CORTE },
       sedes: [],
       instante,
     });
@@ -421,7 +427,7 @@ test("armarPlanVincular: un ingreso anterior que adelanta el primer ingreso se m
   const armar = (instante, extra = {}) =>
     Modelo.armarPlanVincular({
       cabecera: cabecera(extra),
-      recepcion: { id: 101, fechaIngreso: "2026-11-21", recibidoAt: instante, animales: 4, especie: "cerdo" },
+      recepcion: { id: 101, fechaIngreso: "2026-11-21", recibidoAt: instante, animales: 4, especie: ESPECIE_CON_CORTE },
       sedes: [],
       instante,
     });
@@ -591,4 +597,65 @@ test("resultadoAError: corte_cerrado y corte_solapa son 409 con mensaje en espa�
     assert.equal(e.codigo, codigo);
     assert.match(e.message, /cierre/i);
   }
+});
+
+// ─── Cerdo vincula hasta agotar (como res): el corte no cierra el vínculo ──────────────────────────
+
+test("cerdo: una recepción cerrada DESPUÉS del corte entra y el plan no manda auto_instante ni ventana real", async () => {
+  tablas.carnes_preliquidaciones = [cabecera({ especie: "cerdo", liquidada_at: "2026-11-24T02:31:00.000Z" })];
+  tablas.carnes_recepciones = [recepcion({ especie: "cerdo", recibido_at: DESPUES })];
+  await Modelo.vincularRecepcion(101);
+  assert.equal(rpcs.length, 1);
+  assert.equal("auto_instante" in rpcs[0].args.p_plan, false);
+  assert.equal(rpcs[0].args.p_plan.ventana_fin, "9999-12-31T23:59:59.999Z");
+  assert.equal(await Modelo.recepcionSeVincularia(recepcion({ especie: "cerdo", recibido_at: DESPUES })), true);
+});
+
+test("cerdo: incidente 9-dic / 10-dic: una recepción del día anterior la toma una preliquidación sin iniciar creada después", async () => {
+  tablas.carnes_preliquidaciones = [cabecera({ id: 32, especie: "cerdo", fecha_primer_ingreso: null, ventana_fin: null })];
+  tablas.carnes_recepciones = [
+    recepcion({ especie: "cerdo", fecha_ingreso: "2026-12-09", recibido_at: "2026-12-10T03:00:00.000Z" }),
+  ];
+  await Modelo.vincularRecepcion(101);
+  assert.equal(rpcs[0].args.p_preliquidacion_id, 32);
+  assert.equal(rpcs[0].args.p_plan.fecha_primer_ingreso, "2026-12-09");
+  assert.equal("auto_instante" in rpcs[0].args.p_plan, false);
+});
+
+test("cerdo: la más antigua con animales por vincular recibe la recepción; la completa se salta", async () => {
+  const sede = (n, animales) => ({ id: n, preliquidacion_id: n < 100 ? 1 : 2, recepcion_id: 500 + n, animales, orden: n, estado: "enviada" });
+  tablas.carnes_preliquidaciones = [
+    cabecera({ id: 1, especie: "cerdo", animales: 8, liquidada_at: "2026-11-24T02:31:00.000Z" }),
+    cabecera({ id: 2, especie: "cerdo", animales: 20, fecha_primer_ingreso: "2026-11-25" }),
+  ];
+  tablas.carnes_preliquidacion_sedes = [{ ...sede(1, 8), preliquidacion_id: 1 }];
+  tablas.carnes_recepciones = [recepcion({ especie: "cerdo", fecha_ingreso: "2026-11-26", recibido_at: "2026-11-26T15:00:00.000Z" })];
+  await Modelo.vincularRecepcion(101);
+  assert.equal(rpcs[0].args.p_preliquidacion_id, 2, "la 1 ya no tiene animales por vincular");
+
+  // Con cupo en la más antigua, esa es la elegida aunque haya otra más nueva (el caso de #24 frente a #32).
+  rpcs = [];
+  tablas.carnes_preliquidacion_sedes = [{ ...sede(1, 5), preliquidacion_id: 1 }];
+  await Modelo.vincularRecepcion(101);
+  assert.equal(rpcs[0].args.p_preliquidacion_id, 1);
+});
+
+test("cerdo: el barrido de pendientes no se detiene aunque el corte ya haya pasado", async () => {
+  tablas.carnes_preliquidaciones = [cabecera({ especie: "cerdo", liquidada_at: "2026-11-24T02:31:00.000Z" })]; // corte pasado
+  tablas.carnes_recepciones = [recepcion({ id: 201, especie: "cerdo", recibido_at: DESPUES })];
+  const r = await Modelo.barrerPendientes(1, { ahora: AHORA, log: silencioso });
+  assert.equal(r.revisadas, 1);
+  assert.deepEqual(r.vinculadas, [{ recepcion_id: 201, resultado: "vinculada" }]);
+  assert.equal("auto_instante" in rpcs[0].args.p_plan, false);
+});
+
+test("cerdo: leerPendientesDeVincular no filtra por ventana", async () => {
+  tablas.carnes_preliquidaciones = [cabecera({ especie: "cerdo", liquidada_at: "2026-11-24T02:31:00.000Z" })];
+  tablas.carnes_recepciones = [
+    recepcion({ id: 911, especie: "cerdo", fecha_ingreso: "2026-11-24" }),
+    recepcion({ id: 912, especie: "cerdo", fecha_ingreso: "2026-12-05" }),
+    recepcion({ id: 913, especie: "cerdo", fecha_ingreso: "2026-11-22" }),
+  ];
+  const ids = (await Modelo.leerPendientesDeVincular(tablas.carnes_preliquidaciones[0])).map((r) => r.id);
+  assert.deepEqual(ids, [911, 912]);
 });
