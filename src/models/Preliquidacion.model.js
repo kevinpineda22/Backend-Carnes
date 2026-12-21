@@ -989,8 +989,14 @@ async function leerRestantesDeLaPreliquidacion(cabecera) {
   return restantesDe(cabecera, data || []);
 }
 
-/** Tope hacia atrás del cierre (`recibido_at`) que mira el barrido al crear cuando no hay preliquidación anterior. */
-export const DIAS_BARRIDO_AL_CREAR = 2;
+/**
+ * Tope hacia atrás del cierre (`recibido_at`) que mira el barrido al crear. Manda el más reciente entre este tope y
+ * el corte de la preliquidación anterior, así que nunca recoge lo que ya tuvo la suya; el tope solo evita recoger
+ * recepciones viejas olvidadas cuando no hay anterior. Era 2 días: cuando se anulaba
+ * y rehacía una preliquidación, sus recepciones pasaban el tope y había que vincularlas a mano (dic-2026, #39/#40 y
+ * #41/#42).
+ */
+export const DIAS_BARRIDO_AL_CREAR = 30;
 
 /**
  * Recepciones que el barrido al CREAR una preliquidación intenta vincular: las finalizadas de la especie sin
@@ -1005,8 +1011,9 @@ export const DIAS_BARRIDO_AL_CREAR = 2;
  * (dentro de la cota de `recibido_at`); `armarPlanVincular` fija el primer ingreso con la más antigua y el resto se
  * vincula hasta agotar los animales.
  *
- * Límite conocido: una recepción de hoy que un admin vinculó a mano a la preliquidación anterior y luego desvinculó a
- * propósito se vuelve a recoger (la base no guarda la desvinculación). Queda en `barrido.vinculadas`.
+ * Límite conocido: una recepción cerrada después del corte de la anterior (hasta `DIAS_BARRIDO_AL_CREAR` días atrás)
+ * que un admin desvinculó a propósito se vuelve a recoger (la base no guarda la desvinculación). Queda en
+ * `barrido.vinculadas`; si sobra, se desvincula a mano.
  */
 export async function leerPendientesAlCrear(cabecera, { limite = MAX_BARRIDO, ahora = new Date() } = {}) {
   const { data: previas, error: errorPrevia } = await supabase

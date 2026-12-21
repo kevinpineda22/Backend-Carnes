@@ -568,6 +568,37 @@ test("leerPendientesAlCrear: con corte manual en la anterior, el límite es ese 
   assert.deepEqual(ids, [401]);
 });
 
+test("leerPendientesAlCrear: recoge las cerradas días atrás tras el corte de la anterior (preliquidación rehecha)", async () => {
+  const ahora = new Date("2026-12-21T14:36:00.000Z"); // 21/12 09:36 Bogotá
+  tablas.carnes_preliquidaciones = [
+    // Anterior válida: corte automático el 16/12 21:30 Bogotá = 17/12 02:30Z.
+    cabecera({ id: 36, fecha_primer_ingreso: "2026-12-16", estado: "cerrada" }),
+    cabecera({ id: 41, fecha_primer_ingreso: "2026-12-19", estado: "anulada" }),
+    cabecera({ id: 42, fecha_primer_ingreso: null, ventana_fin: null }),
+  ];
+  tablas.carnes_recepciones = [
+    // Cerradas el 18/12 (3 días antes): con el tope de 2 días quedaban afuera.
+    recepcion({ id: 312, fecha_ingreso: "2026-12-18", recibido_at: "2026-12-18T16:31:00.000Z" }),
+    recepcion({ id: 314, fecha_ingreso: "2026-12-18", recibido_at: "2026-12-18T19:45:00.000Z" }),
+    recepcion({ id: 315, fecha_ingreso: "2026-12-19", recibido_at: "2026-12-19T16:02:00.000Z" }),
+    // Cerrada antes del corte de la #36: ya era suya.
+    recepcion({ id: 306, fecha_ingreso: "2026-12-16", recibido_at: "2026-12-16T19:43:00.000Z" }),
+  ];
+  const ids = (await Modelo.leerPendientesAlCrear(cabecera({ id: 42, fecha_primer_ingreso: null }), { ahora })).map((r) => r.id);
+  assert.deepEqual(ids.sort(), [312, 314, 315]);
+});
+
+test("leerPendientesAlCrear: sin anterior, el tope es de 30 días", async () => {
+  const ahora = new Date("2026-12-21T14:36:00.000Z");
+  tablas.carnes_preliquidaciones = [cabecera({ id: 1, fecha_primer_ingreso: null, ventana_fin: null })];
+  tablas.carnes_recepciones = [
+    recepcion({ id: 500, fecha_ingreso: "2026-11-22", recibido_at: "2026-11-22T15:00:00.000Z" }), // 29 días
+    recepcion({ id: 501, fecha_ingreso: "2026-11-20", recibido_at: "2026-11-20T15:00:00.000Z" }), // 31 días
+  ];
+  const ids = (await Modelo.leerPendientesAlCrear(cabecera({ id: 1, fecha_primer_ingreso: null }), { ahora })).map((r) => r.id);
+  assert.deepEqual(ids, [500]);
+});
+
 test("crear: pasa los datos a la RPC y devuelve la preliquidación", async () => {
   respuestasRpc = [{ resultado: "ok", preliquidacion_id: 1 }];
   const r = await Modelo.crear("res", { animales: 10, animal_en_pie: 1000000, servicio: 700000, tercero_id: "frigorifico" }, { por: "ana@x.co" });
@@ -1426,7 +1457,8 @@ test("leerPendientesAlCrear res y cerdo: también las de un ingreso anterior a h
   tablas.carnes_recepciones = [
     recepcion({ id: 300, fecha_ingreso: "2026-11-28", recibido_at: "2026-11-28T13:00:00.000Z" }),
     recepcion({ id: 302, fecha_ingreso: "2026-11-27", recibido_at: "2026-11-27T18:00:00.000Z" }),
-    recepcion({ id: 301, fecha_ingreso: "2026-11-10", recibido_at: "2026-11-10T13:00:00.000Z" }),
+    // Más vieja que el tope del barrido (30 días): no se lee.
+    recepcion({ id: 301, fecha_ingreso: "2026-10-10", recibido_at: "2026-10-10T13:00:00.000Z" }),
   ];
   const res = (await Modelo.leerPendientesAlCrear(cabecera({ id: 1, fecha_primer_ingreso: null }), { ahora })).map((r) => r.id);
   assert.deepEqual(res.sort(), [300, 302]);
