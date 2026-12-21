@@ -25,8 +25,8 @@ test("ejecuciones: entorno PROD por defecto, QA solo si se pide", () => {
   assert.equal(normalizarFiltrosEjecuciones({ job: "tocino", entorno: "qa" }).entorno, "QA");
 });
 
-test("ejecuciones: job obligatorio y limitado a tocino|negativos", () => {
-  assert.deepEqual(JOBS, ["tocino", "negativos"]);
+test("ejecuciones: job obligatorio y limitado a tocino|negativos|fruver", () => {
+  assert.deepEqual(JOBS, ["tocino", "negativos", "fruver"]);
   assert.equal(normalizarFiltrosEjecuciones({ job: "NEGATIVOS" }).job, "negativos");
   assert.throws(() => normalizarFiltrosEjecuciones({}), es400);
   assert.throws(() => normalizarFiltrosEjecuciones({ job: "otro" }), es400);

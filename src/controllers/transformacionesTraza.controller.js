@@ -1,6 +1,7 @@
 import * as Traza from "../models/SpsTransformacionTraza.model.js";
 import {
   JOBS,
+  armarDetalleFruver,
   armarDetalleNegativos,
   armarPaginacion,
   githubDeCorrida,
@@ -47,6 +48,11 @@ export async function obtenerEjecucion(req, res, next) {
       return res.json({ ok: true, job, corrida: conBloqueGithub(corrida), truncado, documentos: items });
     }
 
+    if (job === "fruver") {
+      const { items, truncado } = limitarDocumentos(docs);
+      return res.json({ ok: true, job, corrida: conBloqueGithub(corrida), truncado, ...armarDetalleFruver(items) });
+    }
+
     // Negativos: documentos por tienda (tabla nueva) + historial por destino (tabla anterior).
     const legado = limitarDocumentos(docs.legado);
     const tiendas = limitarDocumentos(docs.tiendas);
@@ -87,6 +93,16 @@ export async function obtenerNegativo(req, res, next) {
 export async function obtenerNegativoTienda(req, res, next) {
   try {
     const data = await Traza.obtenerNegativoTienda(req.params.id);
+    res.json({ ok: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** GET /api/transformaciones/fruver/:id — documento de fruver con payload y respuesta. */
+export async function obtenerFruverDoc(req, res, next) {
+  try {
+    const data = await Traza.obtenerFruverDoc(req.params.id);
     res.json({ ok: true, data });
   } catch (error) {
     next(error);

@@ -27,6 +27,8 @@ router.get("/negativos", TrazaController.listarNegativos);
 // Documentos por tienda (tabla nueva); ANTES de "/negativos/:id" y separada porque los ids de ambas tablas se solapan.
 router.get("/negativos/tienda/:id", validarId, TrazaController.obtenerNegativoTienda);
 router.get("/negativos/:id", validarId, TrazaController.obtenerNegativo);
+// Documento de fruver (plátano) con payload y respuesta; ANTES de "/:id".
+router.get("/fruver/:id", validarId, TrazaController.obtenerFruverDoc);
 
 router.get("/:id", validarId, TransformacionesController.obtener);
 

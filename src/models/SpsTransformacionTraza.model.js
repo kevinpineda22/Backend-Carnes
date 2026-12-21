@@ -30,10 +30,12 @@ async function contarFilas(tabla, filtrar) {
 const TABLAS_CORRIDAS = {
   tocino: "sps_transformaciones_corridas",
   negativos: "sps_transformaciones_negativos_corridas",
+  fruver: "sps_transformaciones_fruver_corridas",
 };
 const TABLA_TOCINO = "sps_transformaciones";
 const TABLA_NEGATIVOS = "sps_transformaciones_negativos";
 const TABLA_NEGATIVOS_DOCS = "sps_transformaciones_negativos_docs";
+const TABLA_FRUVER_DOCS = "sps_transformaciones_fruver_docs";
 
 /** La tabla por tienda no existe todavía (migración 010 sin aplicar): 42P01, PGRST205 o error opaco. */
 const esTablaInexistente = esMigracionFaltante;
@@ -49,6 +51,11 @@ const COLUMNAS_CORRIDA = {
     "id, fecha, entorno, resultado, destinos, documentos, omitidos, ambiguos, fallos, " +
     "mensaje, origen, created_at, " +
     GITHUB,
+  // Fruver: una corrida por franja horaria (`corrida`); sin columna `alertas` (migración 011).
+  fruver:
+    "id, fecha, entorno, corrida, resultado, tiendas, documentos, omitidos, ambiguos, fallos, " +
+    "mensaje, origen, created_at, " +
+    GITHUB,
 };
 
 // Listado: sin dias_disponibles y con solo los conteos de `alertas` (las listas son pesadas).
@@ -56,7 +63,11 @@ const COLUMNAS_CORRIDA_LISTA = {
   tocino:
     COLUMNAS_CORRIDA.tocino.replace("dias_disponibles, ", "") + ", alertas_conteos:alertas->conteos",
   negativos: COLUMNAS_CORRIDA.negativos + ", alertas_conteos:alertas->conteos",
+  fruver: COLUMNAS_CORRIDA.fruver,
 };
+
+// Solo tocino y negativos guardan `alertas`; fruver no tiene esa columna.
+const JOBS_CON_ALERTAS = new Set(["tocino", "negativos"]);
 
 // Documentos sin `payload` ni `respuesta` (se piden por documento).
 const COLUMNAS_DOC_NEGATIVOS =
@@ -66,6 +77,10 @@ const COLUMNAS_DOC_NEGATIVOS =
 const COLUMNAS_DOC_TIENDA =
   "id, entorno, fecha, co, bodega, tipo_dto, status, lineas, novedades, cantidad_total, " +
   "lineas_activas, error, intentos, rondas, created_at, updated_at";
+// Documento de fruver sin `payload` ni `respuesta`; `lineas` trae ítem, um y costo.
+const COLUMNAS_DOC_FRUVER =
+  "id, entorno, fecha, corrida, co, bodega, tipo_dto, status, lineas, cantidad_total, " +
+  "lineas_activas, error, intentos, created_at, updated_at";
 const COLUMNAS_DOC_TOCINO =
   "id, fecha, co, bodega, item_venta, tipo_dto, status, unidades_netas, cantidad, " +
   "error, intentos, entorno, created_at, updated_at";
@@ -96,7 +111,7 @@ export async function listarEjecuciones(filtros) {
 export async function obtenerEjecucion(job, id) {
   const { data, error } = await supabase
     .from(TABLAS_CORRIDAS[job])
-    .select(`${COLUMNAS_CORRIDA[job]}, alertas`)
+    .select(JOBS_CON_ALERTAS.has(job) ? `${COLUMNAS_CORRIDA[job]}, alertas` : COLUMNAS_CORRIDA[job])
     .eq("id", id)
     .maybeSingle();
   if (error) throw fallaDb(error, "leer ejecución", "Error al leer la ejecución.");
@@ -126,11 +141,29 @@ export async function documentosDeEjecucion(job, corrida) {
     if (error) throw fallaDb(error, "documentos de ejecución", "Error al leer los documentos de la ejecución.");
     return data || [];
   }
+  if (job === "fruver") return documentosFruver(corrida, limite);
   const [legado, tiendas] = await Promise.all([
     legadoDeEjecucion(corrida, limite),
     tiendasDeEjecucion(corrida, limite),
   ]);
   return { legado, tiendas };
+}
+
+/** Documentos de fruver de la fecha, entorno y franja (`corrida`) de la corrida. */
+async function documentosFruver(corrida, limite) {
+  const { data, error } = await supabase
+    .from(TABLA_FRUVER_DOCS)
+    .select(COLUMNAS_DOC_FRUVER)
+    .eq("entorno", corrida.entorno)
+    .eq("fecha", corrida.fecha)
+    .eq("corrida", corrida.corrida)
+    .order("co", { ascending: true })
+    .order("bodega", { ascending: true })
+    .order("tipo_dto", { ascending: true })
+    .order("id", { ascending: true })
+    .limit(limite);
+  if (error) throw fallaDb(error, "documentos de fruver", "Error al leer los documentos de la ejecución.");
+  return data || [];
 }
 
 /** Filas por destino de la tabla anterior (solo historial). */
@@ -211,5 +244,13 @@ export async function obtenerNegativoTienda(id) {
   if (esTablaInexistente(error)) throw createError(404, "Documento de negativos no encontrado.");
   if (error) throw fallaDb(error, "leer negativo por tienda", "Error al leer el documento de negativos.");
   if (!data) throw createError(404, "Documento de negativos no encontrado.");
+  return data;
+}
+
+/** GET — un documento de fruver con payload y respuesta completos. */
+export async function obtenerFruverDoc(id) {
+  const { data, error } = await supabase.from(TABLA_FRUVER_DOCS).select("*").eq("id", id).maybeSingle();
+  if (error) throw fallaDb(error, "leer documento de fruver", "Error al leer el documento de fruver.");
+  if (!data) throw createError(404, "Documento de fruver no encontrado.");
   return data;
 }

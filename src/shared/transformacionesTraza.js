@@ -8,7 +8,7 @@
 import { createError } from "../middleware/errorHandler.js";
 import { ENTORNOS, TIPOS_DTO } from "./transformacionesFiltros.js";
 
-export const JOBS = ["tocino", "negativos"];
+export const JOBS = ["tocino", "negativos", "fruver"];
 export const ESTADOS_NEGATIVOS = ["PLANNED", "SENDING", "OK", "ERROR", "AMBIGUO", "CANCELADO"];
 export const POR_PAGINA_EJECUCIONES = { defecto: 50, maximo: 200 };
 export const POR_PAGINA_NEGATIVOS = { defecto: 100, maximo: 500 };
@@ -241,6 +241,14 @@ export function agruparNegativosPorTienda(docs) {
     const novedades = novedadesDeDocs(_docs);
     return { ...g, estado: estadoDeTienda(_docs), novedades, con_novedades: novedades.length > 0 };
   });
+}
+
+/**
+ * Detalle de una ejecución de fruver (plátano): documentos CEI (maduro) y CSA (verde) de la
+ * corrida agrupados por tienda. No hay tabla por destino ni novedades: solo `tiendas`.
+ */
+export function armarDetalleFruver(docs = []) {
+  return { tiendas: agruparNegativosPorTienda(docs) };
 }
 
 function sinRespuesta({ respuesta: _respuesta, ...fila }) {
