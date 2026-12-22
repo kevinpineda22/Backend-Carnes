@@ -2,7 +2,7 @@ import { supabase } from "../config/supabase.js";
 import { createError } from "../middleware/errorHandler.js";
 import { esViolacionUnica } from "../shared/aperturaProveedor.js";
 import { ESTADOS_BONIFICACION as E } from "../shared/bonificacion.js";
-import { ENVIANDO_ABANDONADO_MS } from "../config/bonificacion.js";
+import { ENVIANDO_ABANDONADO_MS, productoPorItem } from "../config/bonificacion.js";
 
 const TABLE = "carnes_bonificaciones";
 const COLUMNAS =
@@ -32,6 +32,23 @@ export function errorBonificacionPendiente() {
     "Hay una bonificación de esta sede pendiente de confirmar en SIESA. Pida al administrador que la resuelva antes de registrar otra.",
     "BONIFICACION_PENDIENTE",
   );
+}
+
+/**
+ * ¿La sede ya tiene una bonificación de ese ítem pendiente en SIESA (`enviando` o `sin_confirmar`)?
+ * Es solo una revisión temprana para no consultar el costo en vano: la autoridad es el índice
+ * parcial `uq_carnes_bonificaciones_pendiente`, que sigue resolviendo la carrera al insertar.
+ */
+export async function hayPendiente(sedeId, item) {
+  const { data, error } = await supabase
+    .from(TABLE)
+    .select("id")
+    .eq("sede_id", sedeId)
+    .eq("item", item)
+    .in("estado", [E.ENVIANDO, E.SIN_CONFIRMAR])
+    .limit(1);
+  if (error) fallo(error, "Error al revisar bonificaciones pendientes");
+  return (data || []).length > 0;
 }
 
 export async function buscarPorClave(clave) {
@@ -102,7 +119,11 @@ export async function listar({ limite = 100, estado } = {}) {
   if (estado) q = q.eq("estado", estado);
   const { data, error } = await q;
   if (error) fallo(error, "Error al listar las bonificaciones");
-  return data || [];
+  // Producto y unidad salen del catálogo por el código de ítem (la tabla solo guarda el ítem).
+  return (data || []).map((f) => {
+    const p = productoPorItem(f.item);
+    return { ...f, producto: p?.clave ?? null, producto_nombre: p?.nombre ?? f.item, unidad: p?.um ?? null };
+  });
 }
 
 /**

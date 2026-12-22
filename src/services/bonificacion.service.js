@@ -1,5 +1,5 @@
 /**
- * Bonificación de chorizos: registrar y mandar el CEI motivo 04 a SIESA al instante.
+ * Bonificación (chorizos y jamonada): registrar y mandar el CEI motivo 04 a SIESA al instante.
  *
  * Orquestación con dependencias inyectables (`deps`), para probar cada camino sin
  * red ni Supabase. Las reglas puras viven en `shared/bonificacion.js`.
@@ -21,22 +21,26 @@ import * as SedeModel from "../models/Sede.model.js";
 import { createError } from "../middleware/errorHandler.js";
 import { documentoTransformaciones, siesaActivo, siesaConfigurado } from "../config/siesa.js";
 import {
-  CANTIDAD_MAX,
-  CANTIDAD_MIN,
-  ITEM_BONIFICACION,
   MOTIVO_BONIFICACION,
-  NOMBRE_ITEM_BONIFICACION,
+  PRESUPUESTO_COSTO_MS,
+  TAM_PAGINA_COSTO,
   TIMEOUT_BONIFICACION_MS,
-  UNIDAD_MEDIDA_BONIFICACION,
+  consultaCostoBonificacion,
   costoUnitarioBonificacion,
+  productoBonificacion,
+  productoPorItem,
 } from "../config/bonificacion.js";
 import {
   ESTADOS_BONIFICACION as E,
   ESTADOS_REINTENTABLES,
   bloqueosBonificacion,
   construirPayloadBonificacion,
+  costoPromedioDeInventario,
+  mensajeCantidad,
   referenciaBonificacion,
+  textoCantidad,
 } from "../shared/bonificacion.js";
+import { traerTodasLasPaginas } from "./connekta.service.js";
 import { mensajeVerificacionQr } from "../shared/aperturaProveedor.js";
 import { hoyBogota } from "../shared/fechaBogota.js";
 import { enviarASiesa } from "./siesa.service.js";
@@ -48,6 +52,7 @@ const esc = (v) =>
 /** Aviso al admin cuando una bonificación no quedó en SIESA. Best-effort: nunca lanza. */
 async function avisarFallo(fila, sede, { enviarCorreo = sendEmail, destinatarios = destinatariosAdmin, log = console } = {}) {
   try {
+    const producto = productoPorItem(fila.item);
     const to = destinatarios();
     if (!to.length) {
       log.warn?.(`[bonificacion] ${fila.estado} #${fila.id}: ${fila.error} (CARNES_MAIL_ADMIN vacío, no se avisó por correo)`);
@@ -56,7 +61,7 @@ async function avisarFallo(fila, sede, { enviarCorreo = sendEmail, destinatarios
     const titulo = fila.estado === E.SIN_CONFIRMAR ? "Bonificación sin confirmar en SIESA" : "Bonificación NO llegó a SIESA";
     const filas = [
       ["Sede", sede?.nombre],
-      ["Cantidad", `${fila.cantidad} und (${NOMBRE_ITEM_BONIFICACION})`],
+      ["Cantidad", `${textoCantidad(fila.cantidad)} ${producto?.nota.unidad ?? ""} (${producto?.nombre ?? fila.item})`.replace("  ", " ")],
       ["Registrada por", fila.recibido_por || "—"],
       ["Estado", fila.estado],
       ["Referencia", fila.referencia],
@@ -99,9 +104,55 @@ async function despacharAviso(d, fila, sede) {
   tarea();
 }
 
+/**
+ * Lee de Connekta el inventario con costo promedio (solo lectura). Trae todas las páginas:
+ * la consulta no admite filtros y devuelve todas las bodegas.
+ */
+async function leerInventarioCosto() {
+  const { crudas } = await traerTodasLasPaginas(
+    consultaCostoBonificacion(),
+    TAM_PAGINA_COSTO,
+    Date.now() + PRESUPUESTO_COSTO_MS,
+  );
+  return crudas;
+}
+
+/**
+ * Costo unitario del producto para ESTA sede. Chorizo: el fijo. Jamonada: el costo promedio de
+ * SIESA en la bodega de la sede; sin él (falla de Connekta, sin fila, ambiguo o ≤0) no se manda
+ * nada ni se usa un costo de respaldo.
+ */
+async function resolverCosto(d, producto, sede) {
+  if (producto.costo === "fijo") return costoUnitarioBonificacion();
+  let filas;
+  try {
+    filas = await d.leerInventarioCosto();
+  } catch (e) {
+    d.log?.error?.(`[bonificacion] no se pudo leer el costo promedio de SIESA: ${e.message}`);
+    // 424 y no 502/503/504: el cliente trata esos como "puede haber salido". Aquí NO salió nada.
+    throw createError(
+      424,
+      "No se pudo consultar el costo promedio en SIESA. Intentá de nuevo en un momento; si sigue, avisale al administrador.",
+      "COSTO_NO_DISPONIBLE",
+    );
+  }
+  const r = costoPromedioDeInventario(filas, { bodega: sede.bodega_siesa, item: producto.item });
+  if (!r.ok) {
+    if (r.motivo === "ambiguo") {
+      d.log?.warn?.(
+        `[bonificacion] costo ambiguo del ítem ${producto.item} en la bodega ${sede.bodega_siesa}: ${JSON.stringify(r.filasConflicto)}`,
+      );
+    }
+    throw createError(409, r.mensaje, "COSTO_NO_DISPONIBLE");
+  }
+  return r.costo;
+}
+
 const DEPS_REALES = {
+  leerInventarioCosto,
   verificarQr: SedeModel.verificarQr,
   leerSede: BonificacionModel.leerSede,
+  hayPendiente: BonificacionModel.hayPendiente,
   insertar: BonificacionModel.insertar,
   reclamar: BonificacionModel.reclamar,
   leerPorClave: BonificacionModel.buscarPorClave,
@@ -117,29 +168,37 @@ const DEPS_REALES = {
 
 /** Cuerpo de la respuesta: lo que el celular necesita para decidir qué mostrar. */
 function respuesta(fila, sede, extra = {}) {
+  const producto = productoPorItem(fila.item);
   return {
+    producto: producto?.clave ?? null,
+    item: fila.item ?? null,
+    unidad: producto?.um ?? null,
     estado: fila.estado,
     referencia: fila.referencia ?? null,
     error: fila.error ?? null,
     bonificacion_id: fila.id,
-    cantidad: fila.cantidad,
+    cantidad: Number(fila.cantidad),
     sede: sede ? { id: sede.id, nombre: sede.nombre } : null,
     ...extra,
   };
 }
 
 /**
- * @param {{qr_token: string, cantidad: number, recibido_por?: string, idempotency_key: string}} entrada
+ * @param {{qr_token: string, cantidad: number, producto?: string, recibido_por?: string, idempotency_key: string}} entrada
  * @param {object} [overrides] dependencias (tests)
  * @returns {Promise<object>} ver `respuesta`
  */
 export async function registrarBonificacion(entrada, overrides = {}) {
   const d = { ...DEPS_REALES, ...overrides };
-  const { qr_token, cantidad, recibido_por, idempotency_key } = entrada;
+  const { qr_token, recibido_por, idempotency_key } = entrada;
 
-  if (!Number.isInteger(cantidad) || cantidad < CANTIDAD_MIN || cantidad > CANTIDAD_MAX) {
-    throw createError(400, `La cantidad debe ser un entero entre ${CANTIDAD_MIN} y ${CANTIDAD_MAX}.`);
-  }
+  // Sin `producto` (clientes viejos) es chorizo.
+  const producto = productoBonificacion(entrada.producto);
+  if (!producto) throw createError(400, "El producto no es válido.");
+  const errorCantidad = mensajeCantidad(producto, entrada.cantidad);
+  if (errorCantidad) throw createError(400, errorCantidad);
+  // Ya validada: se normaliza a 3 decimales para que 2.3450000001 no difiera de lo guardado.
+  const cantidad = Number(entrada.cantidad.toFixed(3));
   if (!String(idempotency_key || "").trim()) throw createError(400, "Falta la clave de idempotencia.");
 
   // 1. La sede sale del QR. No hay sede tipeada.
@@ -153,18 +212,26 @@ export async function registrarBonificacion(entrada, overrides = {}) {
   if (!sede) throw createError(409, "La sede del QR ya no existe.", "QR_NO_VALIDO");
 
   // 2. Bodega y C.O. configurados, o no se registra nada.
-  const bloqueos = bloqueosBonificacion({ sede, cantidad });
+  const bloqueos = bloqueosBonificacion({ sede, cantidad, producto });
   if (bloqueos.length) throw createError(409, bloqueos.join(" "), "SEDE_SIN_CONFIGURAR");
 
   // 3. Reservar (idempotente por clave).
-  const costo = costoUnitarioBonificacion();
+  // El costo se fija al reservar y se guarda. Si ya hay una fila con esta clave (reintento) se
+  // conserva el suyo: un reintento no depende de que Connekta esté arriba ni cambia el costo.
+  const previa = producto.costo === "fijo" ? null : await d.leerPorClave(idempotency_key);
+  // Sede con otra pendiente: se rechaza ANTES de consultar el costo. Es una revisión temprana; el
+  // índice parcial de la base sigue siendo la autoridad al insertar (carrera entre peticiones).
+  if (!previa && producto.costo !== "fijo" && (await d.hayPendiente(sede.id, producto.item))) {
+    throw BonificacionModel.errorBonificacionPendiente();
+  }
+  const costo = previa ? Number(previa.costo_unitario) : await resolverCosto(d, producto, sede);
   const activo = d.siesaActivo();
   const { fila: reservada, creada } = await d.insertar({
     idempotency_key,
     sede_id: sede.id,
     bodega_siesa: sede.bodega_siesa,
     codigo_co: sede.codigo_co,
-    item: ITEM_BONIFICACION,
+    item: producto.item,
     cantidad,
     costo_unitario: costo,
     fecha_documento: hoyBogota(d.ahora()),
@@ -176,10 +243,14 @@ export async function registrarBonificacion(entrada, overrides = {}) {
   let fila = reservada;
   if (!creada) {
     // Misma clave con otros datos: no es un reintento, es un error del cliente.
-    if (String(fila.sede_id) !== String(sede.id) || Number(fila.cantidad) !== cantidad) {
+    if (
+      String(fila.sede_id) !== String(sede.id) ||
+      Number(fila.cantidad) !== cantidad ||
+      String(fila.item) !== producto.item
+    ) {
       throw createError(
         409,
-        "Esa clave de envío ya se usó con otra sede o cantidad. Volvé a confirmar para generar un envío nuevo.",
+        "Esa clave de envío ya se usó con otra sede, producto o cantidad. Volvé a confirmar para generar un envío nuevo.",
         "CLAVE_REUTILIZADA",
       );
     }
@@ -220,14 +291,15 @@ export async function registrarBonificacion(entrada, overrides = {}) {
   // 6. Mandar AL INSTANTE.
   const documento = documentoTransformaciones();
   const payload = construirPayloadBonificacion({
+    producto,
     fecha: String(fila.fecha_documento).slice(0, 10),
     codigoCo: fila.codigo_co,
     bodega: fila.bodega_siesa,
-    cantidad,
+    cantidad: Number(fila.cantidad),
     costoUnitario: Number(fila.costo_unitario),
-    item: ITEM_BONIFICACION,
+    item: producto.item,
     motivo: MOTIVO_BONIFICACION,
-    um: UNIDAD_MEDIDA_BONIFICACION,
+    um: producto.um,
     documento,
     referencia,
   });

@@ -6,14 +6,15 @@ import { conQuienHace, quienHace } from "../middleware/auth.js";
 
 /**
  * POST /api/bonificaciones
- * Body: { qr_token, cantidad, idempotency_key, recibido_por? }
+ * Body: { qr_token, cantidad, idempotency_key, producto?: "chorizo" | "jamonada", recibido_por? }
+ * Sin `producto` es chorizo. La jamonada lleva kilos con hasta 3 decimales y usa el costo promedio de SIESA.
  *
  * Registra y manda AL INSTANTE el CEI motivo 04. 201 al crear, 200 si era un
  * reintento de la misma clave. El `estado` del cuerpo dice qué pasó (ok, error,
  * sin_confirmar, apagado); un rechazo de SIESA NO es un error HTTP: el envío
  * quedó registrado y la pantalla tiene que mostrar el resultado.
  * 409 si el QR no sirve (con `verificacion`), la sede no tiene bodega/C.O. o la
- * clave se reutilizó con otros datos.
+ * clave se reutilizó con otros datos. 409/503 COSTO_NO_DISPONIBLE si no hay costo promedio en SIESA.
  */
 export async function crear(req, res, next) {
   try {

@@ -7,14 +7,25 @@ process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SERVICE_KEY = "clave-falsa-de-test";
 process.env.DOTENV_CONFIG_PATH = "no-existe.env";
 
-const { construirPayloadBonificacion, bloqueosBonificacion, formatDecimal, padItem } = await import(
+const {
+  construirPayloadBonificacion,
+  bloqueosBonificacion,
+  formatDecimal,
+  padItem,
+  notaBonificacion,
+  mensajeCantidad,
+  costoPromedioDeInventario,
+  itemComoEntero,
+} = await import(
   "../src/shared/bonificacion.js"
 );
 const { errorBonificacionPendiente } = await import("../src/models/Bonificacion.model.js");
 const { registrarBonificacion } = await import("../src/services/bonificacion.service.js");
 const { validators } = await import("../src/middleware/validators.js");
 const { documentoTransformaciones } = await import("../src/config/siesa.js");
-const { ENVIANDO_ABANDONADO_MS } = await import("../src/config/bonificacion.js");
+const { ENVIANDO_ABANDONADO_MS, PRESUPUESTO_COSTO_MS, TIMEOUT_BONIFICACION_MS, PRODUCTOS_BONIFICACION, productoBonificacion, consultaCostoBonificacion } = await import(
+  "../src/config/bonificacion.js"
+);
 
 const SEDE = { id: 3, nombre: "Girardota Parque", codigo_co: "05", bodega_siesa: "00501", activo: true };
 const CLAVE = "11111111-2222-3333-4444-555555555555";
@@ -29,8 +40,18 @@ let activo;
 let configurado;
 let qr;
 
+let inventario; // filas que devolverá la consulta de costo falsa (o un Error)
+let consultasCosto;
+
 function deps() {
   return {
+    hayPendiente: async (sedeId, item) =>
+      filas.some((x) => String(x.sede_id) === String(sedeId) && x.item === item && ["enviando", "sin_confirmar"].includes(x.estado)),
+    leerInventarioCosto: async () => {
+      consultasCosto++;
+      if (inventario instanceof Error) throw inventario;
+      return inventario;
+    },
     verificarQr: async () => qr,
     leerSede: async () => SEDE,
     insertar: async (f) => {
@@ -72,6 +93,9 @@ beforeEach(() => {
   configurado = true;
   qr = { estado: "ok", sede: SEDE };
   delete process.env.BONIFICACION_COSTO_UNITARIO;
+  delete process.env.BONIFICACION_CONSULTA_COSTO;
+  inventario = [{ IDCO: "05", IdBodega: "00501", CodigoItem: 15238, CantidadDisponible: 10, CostoPromUnitInst: 18250.5, UM: "KL" }];
+  consultasCosto = 0;
 });
 
 // ─── Payload ───
@@ -363,4 +387,218 @@ test("la petición que pierde la carrera por la misma clave devuelve enviando, n
   assert.equal(r.estado, "enviando");
   assert.equal(r.repetido, true);
   assert.equal(envios.length, 1);
+});
+
+// ─── Jamonada (kilos, costo promedio de SIESA) ───
+
+const JAMONADA = { ...ENTRADA, producto: "jamonada", cantidad: 2.345 };
+
+test("catálogo: chorizo por defecto y jamonada 15238 en KL con decimales", () => {
+  assert.equal(productoBonificacion(undefined).clave, "chorizo");
+  assert.equal(productoBonificacion("").clave, "chorizo");
+  assert.equal(productoBonificacion("otro"), undefined);
+  assert.equal(PRODUCTOS_BONIFICACION.jamonada.item, "15238");
+  assert.equal(PRODUCTOS_BONIFICACION.jamonada.um, "KL");
+  assert.equal(PRODUCTOS_BONIFICACION.jamonada.max, 200);
+});
+
+test("cantidad por producto: chorizo entero, jamonada hasta 3 decimales y 200 kg", () => {
+  assert.equal(mensajeCantidad("chorizo", 12), null);
+  assert.ok(mensajeCantidad("chorizo", 2.5));
+  assert.ok(mensajeCantidad("chorizo", 501));
+  assert.equal(mensajeCantidad("jamonada", 2.345), null);
+  assert.equal(mensajeCantidad("jamonada", 0.001), null);
+  assert.equal(mensajeCantidad("jamonada", 200), null);
+  for (const c of [0, -1, 200.001, 1.2345, NaN]) assert.ok(mensajeCantidad("jamonada", c), `cantidad ${c}`);
+});
+
+test("nota: por producto, sin tildes y con la unidad", () => {
+  assert.equal(
+    notaBonificacion({ fecha: "2026-12-01", cantidad: 2.345, referencia: "BON7", producto: PRODUCTOS_BONIFICACION.jamonada }),
+    "Bonificacion jamonada 2026-12-01 BON7 - 2.345 kg",
+  );
+  assert.equal(notaBonificacion({ fecha: "2026-12-01", cantidad: 12, referencia: "BON7" }), "Bonificacion chorizos 2026-12-01 BON7 - 12 und");
+});
+
+test("costo: el ítem se compara como entero y la bodega como texto", () => {
+  assert.equal(itemComoEntero("0015238"), 15238);
+  assert.equal(itemComoEntero(15238), 15238);
+  assert.equal(itemComoEntero("abc"), null);
+  const filas = [
+    { IdBodega: "00502", CodigoItem: "0015238", CostoPromUnitInst: 1 },
+    { IdBodega: " 00501 ", CodigoItem: "0015238", CostoPromUnitInst: "18250.504" },
+    { IdBodega: "00501", CodigoItem: 17053, CostoPromUnitInst: 9 },
+  ];
+  const r = costoPromedioDeInventario(filas, { bodega: "00501", item: "15238" });
+  assert.deepEqual(r, { ok: true, costo: 18250.5, filas: 1 });
+});
+
+test("costo: sin fila, ambiguo (costos distintos) o ≤0/no numérico se bloquea; filas repetidas iguales sirven", () => {
+  const q = { bodega: "00501", item: "15238" };
+  const fila = (c) => ({ IdBodega: "00501", CodigoItem: 15238, CostoPromUnitInst: c });
+  assert.equal(costoPromedioDeInventario([], q).motivo, "sin_fila");
+  assert.equal(costoPromedioDeInventario([{ IdBodega: "PV001", CodigoItem: 15238, CostoPromUnitInst: 5 }], q).motivo, "sin_fila");
+  assert.equal(costoPromedioDeInventario([fila(100), fila(200)], q).motivo, "ambiguo");
+  for (const c of [0, -5, null, "", "abc", 0.001]) assert.equal(costoPromedioDeInventario([fila(c)], q).motivo, "invalido", `costo ${c}`);
+  assert.deepEqual(costoPromedioDeInventario([fila(100), fila("100")], q), { ok: true, costo: 100, filas: 2 });
+  assert.equal(costoPromedioDeInventario(undefined, q).ok, false);
+});
+
+test("la consulta del costo tiene nombre por defecto y se cambia por entorno", () => {
+  assert.equal(consultaCostoBonificacion(), "merkahorro_items_inventario_costo_dev_transformaciones");
+  process.env.BONIFICACION_CONSULTA_COSTO = "otra_consulta";
+  assert.equal(consultaCostoBonificacion(), "otra_consulta");
+});
+
+test("jamonada ok: ítem 0015238, KL, kilos con decimales, costo de SIESA guardado y nota propia", async () => {
+  const r = await registrarBonificacion(JAMONADA, deps());
+  assert.equal(r.estado, "ok");
+  assert.equal(r.producto, "jamonada");
+  assert.equal(r.unidad, "KL");
+  assert.equal(r.cantidad, 2.345);
+  const mov = envios[0].payload.Movimientos[0];
+  assert.equal(mov.ITEM, "0015238");
+  assert.equal(mov.UNIDAD_MEDIDA, "KL");
+  assert.equal(mov.CANTIDAD, "000000000000002.3450");
+  assert.equal(mov.COSTO_PROMEDIO_UNITARIO, "000000000018250.5000");
+  assert.equal(mov.BODEGA, "00501");
+  assert.equal(mov.MOTIVO, "04");
+  assert.equal(envios[0].payload.Documentos[0].NOTA, "Bonificacion jamonada 2026-12-01 BON1 - 2.345 kg");
+  assert.equal(filas[0].item, "15238");
+  assert.equal(filas[0].costo_unitario, 18250.5);
+  assert.equal(consultasCosto, 1);
+});
+
+test("jamonada sin costo en SIESA: bloquea sin registrar ni mandar (sin costo de respaldo)", async () => {
+  const casos = [
+    [[], 409],
+    [[{ IdBodega: "00501", CodigoItem: 15238, CostoPromUnitInst: 0 }], 409],
+    [[{ IdBodega: "00501", CodigoItem: 15238, CostoPromUnitInst: 1 }, { IdBodega: "00501", CodigoItem: "0015238", CostoPromUnitInst: 2 }], 409],
+    [new Error("Connekta caído"), 424],
+  ];
+  for (const [inv, status] of casos) {
+    inventario = inv;
+    await assert.rejects(
+      registrarBonificacion(JAMONADA, deps()),
+      (e) => e.statusCode === status && e.codigo === "COSTO_NO_DISPONIBLE" && /SIESA/.test(e.message),
+    );
+  }
+  assert.equal(filas.length, 0);
+  assert.equal(envios.length, 0);
+});
+
+test("jamonada: el costo de SIESA no afecta al chorizo (no consulta Connekta)", async () => {
+  inventario = new Error("no debería leerse");
+  const r = await registrarBonificacion(ENTRADA, deps());
+  assert.equal(r.estado, "ok");
+  assert.equal(r.producto, "chorizo");
+  assert.equal(consultasCosto, 0);
+  assert.equal(envios[0].payload.Movimientos[0].UNIDAD_MEDIDA, "UND");
+});
+
+test("jamonada: reintento con la misma clave conserva el costo y no vuelve a consultar", async () => {
+  siesa = { ok: false, incierto: false, status: 400, respuesta: {}, error: "SIESA respondió 400" };
+  await registrarBonificacion(JAMONADA, deps());
+  assert.equal(consultasCosto, 1);
+  inventario = new Error("Connekta caído");
+  siesa = { ok: true, status: 200, respuesta: {}, error: null };
+  const b = await registrarBonificacion(JAMONADA, deps());
+  assert.equal(b.estado, "ok");
+  assert.equal(consultasCosto, 1);
+  assert.equal(envios[1].payload.Movimientos[0].COSTO_PROMEDIO_UNITARIO, "000000000018250.5000");
+});
+
+test("la misma clave con otro producto es un conflicto", async () => {
+  await registrarBonificacion(ENTRADA, deps());
+  await assert.rejects(
+    registrarBonificacion({ ...ENTRADA, producto: "jamonada", cantidad: 12 }, deps()),
+    (e) => e.statusCode === 409 && e.codigo === "CLAVE_REUTILIZADA",
+  );
+  assert.equal(envios.length, 1);
+});
+
+test("jamonada: cantidades inválidas o producto desconocido son 400", async () => {
+  for (const cantidad of [0, 200.5, 1.2345]) {
+    await assert.rejects(registrarBonificacion({ ...JAMONADA, cantidad }, deps()), (e) => e.statusCode === 400);
+  }
+  await assert.rejects(registrarBonificacion({ ...ENTRADA, producto: "queso" }, deps()), (e) => e.statusCode === 400);
+  assert.equal(filas.length, 0);
+});
+
+test("validador: producto opcional (chorizo), jamonada con decimales, y rangos por producto", async () => {
+  const sinProducto = await validar(validators.crearBonificacion, ENTRADA);
+  assert.equal(sinProducto.err, undefined);
+  assert.equal(sinProducto.body.producto, "chorizo");
+
+  const ok = await validar(validators.crearBonificacion, { ...ENTRADA, producto: "jamonada", cantidad: "2.345" });
+  assert.equal(ok.err, undefined);
+  assert.equal(ok.body.cantidad, 2.345);
+
+  for (const cantidad of ["0", "200.5", "1.2345", "abc", ""]) {
+    const { err } = await validar(validators.crearBonificacion, { ...ENTRADA, producto: "jamonada", cantidad });
+    assert.equal(err?.statusCode, 400, `jamonada ${cantidad}`);
+  }
+  assert.equal((await validar(validators.crearBonificacion, { ...ENTRADA, cantidad: "2.5" })).err?.statusCode, 400);
+  assert.equal((await validar(validators.crearBonificacion, { ...ENTRADA, producto: "queso" })).err?.statusCode, 400);
+});
+
+test("Connekta caído: 424 (no 502/503/504, que el cliente tomaría por incierto) y nada registrado", async () => {
+  inventario = new Error("Connekta caído");
+  await assert.rejects(
+    registrarBonificacion(JAMONADA, deps()),
+    (e) => e.statusCode === 424 && e.codigo === "COSTO_NO_DISPONIBLE" && ![502, 503, 504].includes(e.statusCode),
+  );
+  assert.equal(filas.length, 0);
+});
+
+test("presupuesto del costo + envío a SIESA queda debajo del timeout del cliente (55 s)", () => {
+  assert.ok(PRESUPUESTO_COSTO_MS + TIMEOUT_BONIFICACION_MS < 55_000);
+});
+
+test("bodega: '501' y '00501' son la misma; texto no numérico se compara exacto", () => {
+  const fila = (b, c) => ({ IdBodega: b, CodigoItem: 15238, CostoPromUnitInst: c });
+  assert.equal(costoPromedioDeInventario([fila("501", 10)], { bodega: "00501", item: "15238" }).ok, true);
+  assert.equal(costoPromedioDeInventario([fila("00501", 10)], { bodega: "501", item: "15238" }).ok, true);
+  assert.equal(costoPromedioDeInventario([fila("pv001", 10)], { bodega: "PV001", item: "15238" }).ok, true);
+  assert.equal(costoPromedioDeInventario([fila("PV002", 10)], { bodega: "PV001", item: "15238" }).ok, false);
+});
+
+test("costo ambiguo: se registra en el log con las filas en conflicto", async () => {
+  const avisos = [];
+  inventario = [
+    { IdBodega: "00501", CodigoItem: 15238, CostoPromUnitInst: 1 },
+    { IdBodega: "00501", CodigoItem: 15238, CostoPromUnitInst: 2 },
+  ];
+  const d = { ...deps(), log: { error() {}, warn: (m) => avisos.push(m) } };
+  await assert.rejects(registrarBonificacion(JAMONADA, d), (e) => e.codigo === "COSTO_NO_DISPONIBLE");
+  assert.equal(avisos.length, 1);
+  assert.match(avisos[0], /ambiguo/);
+  assert.match(avisos[0], /CostoPromUnitInst/);
+});
+
+test("jamonada con otra pendiente en la sede: 409 BONIFICACION_PENDIENTE sin consultar el costo", async () => {
+  filas.push({ id: 90, idempotency_key: "otra-clave-pendiente", sede_id: 3, item: "15238", estado: "sin_confirmar", cantidad: 1, costo_unitario: 1 });
+  await assert.rejects(
+    registrarBonificacion(JAMONADA, deps()),
+    (e) => e.statusCode === 409 && e.codigo === "BONIFICACION_PENDIENTE",
+  );
+  assert.equal(consultasCosto, 0);
+  assert.equal(envios.length, 0);
+});
+
+test("jamonada: pendiente de OTRO ítem no bloquea; reintento idempotente no consulta pendientes ni costo", async () => {
+  filas.push({ id: 90, idempotency_key: "otra-clave-pendiente", sede_id: 3, item: "17053", estado: "sin_confirmar", cantidad: 1, costo_unitario: 1 });
+  const r = await registrarBonificacion(JAMONADA, deps());
+  assert.equal(r.estado, "ok");
+  const d = { ...deps(), hayPendiente: async () => { throw new Error("no debía consultarse"); } };
+  const b = await registrarBonificacion(JAMONADA, d);
+  assert.equal(b.repetido, true);
+  assert.equal(consultasCosto, 1);
+});
+
+test("la cantidad se normaliza a 3 decimales en el validador y el servicio", async () => {
+  const { body } = await validar(validators.crearBonificacion, { ...ENTRADA, producto: "jamonada", cantidad: "2.3450000001" });
+  assert.equal(body.cantidad, 2.345);
+  await registrarBonificacion({ ...JAMONADA, cantidad: 2.3450000001 }, deps());
+  assert.equal(filas[0].cantidad, 2.345);
 });

@@ -17,6 +17,8 @@ import {
 } from "../shared/plantillaProveedor.js";
 import { LIMITES as LIMITES_PLANTILLA, normalizarEquivalencia } from "../shared/equivalenciasProveedor.js";
 import { TIPOS_DOCTO_PROVEEDOR } from "../shared/configProveedor.js";
+import { CLAVES_PRODUCTO_BONIFICACION, PRODUCTO_DEFECTO } from "../config/bonificacion.js";
+import { mensajeCantidad } from "../shared/bonificacion.js";
 
 /* =============================================
    Validación de entrada con zod.
@@ -633,7 +635,7 @@ const vacioASinFiltro = (v) => (v === "" || v === null ? undefined : v);
 
 // ─── Bonificación de chorizos ──────────────────────────────────────────────
 
-const crearBonificacionSchema = z.object({
+const baseBonificacionSchema = z.object({
   qr_token: z
     .string({
       required_error: "Escaneá el código QR de la sede.",
@@ -642,12 +644,13 @@ const crearBonificacionSchema = z.object({
     .trim()
     .min(8, "El código quedó incompleto. Volvé a escanear.")
     .max(64),
-  // Entero estricto: "2.5" o "1e2" no se aceptan como cantidad de unidades.
-  cantidad: z.coerce
-    .number({ invalid_type_error: "Escribí cuántas unidades son." })
-    .int("La cantidad debe ser un número entero.")
-    .min(1, "La cantidad debe ser al menos 1.")
-    .max(500, "La cantidad no puede pasar de 500 unidades."),
+  // Sin `producto` (clientes viejos) es chorizo.
+  producto: z
+    .enum(CLAVES_PRODUCTO_BONIFICACION, { errorMap: () => ({ message: "El producto no es válido." }) })
+    .default(PRODUCTO_DEFECTO),
+  // El rango y los decimales dependen del producto: se revisan abajo (chorizo entero 1..500,
+  // jamonada hasta 3 decimales y 200 kg).
+  cantidad: z.coerce.number({ invalid_type_error: "Escribí la cantidad." }),
   recibido_por: correo("El correo del recibidor no es válido.").optional(),
   // Generada por el cliente (uuid) y conservada hasta el éxito: un doble toque o un
   // reintento nunca crea dos documentos en SIESA.
@@ -662,7 +665,15 @@ const crearBonificacionSchema = z.object({
     .regex(/^[A-Za-z0-9_-]+$/, "La clave del envío no es válida."),
 });
 
-const verificarQrBonificacionSchema = crearBonificacionSchema.pick({ qr_token: true });
+const crearBonificacionSchema = baseBonificacionSchema
+  .superRefine((d, ctx) => {
+    const mensaje = mensajeCantidad(d.producto, d.cantidad);
+    if (mensaje) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["cantidad"], message: mensaje });
+  })
+  // Ya validada: se normaliza a 3 decimales (2.3450000001 → 2.345).
+  .transform((d) => ({ ...d, cantidad: Number(d.cantidad.toFixed(3)) }));
+
+const verificarQrBonificacionSchema = baseBonificacionSchema.pick({ qr_token: true });
 
 const listarBonificacionesQuerySchema = z.object({
   limite: z.preprocess(
