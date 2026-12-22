@@ -62,6 +62,7 @@ const ARCHIVOS_DE_RUTAS = {
     "/bonificaciones",
     (await import("../src/routes/bonificaciones.routes.js")).default,
   ],
+  "kits.routes.js": ["/kits", (await import("../src/routes/kits.routes.js")).default],
   "recibidores.routes.js": ["/recibidores", (await import("../src/routes/recibidores.routes.js")).default],
   "recepcionesProveedor.routes.js": [
     "/recepciones-proveedor",

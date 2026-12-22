@@ -19,6 +19,15 @@ import { LIMITES as LIMITES_PLANTILLA, normalizarEquivalencia } from "../shared/
 import { TIPOS_DOCTO_PROVEEDOR } from "../shared/configProveedor.js";
 import { CLAVES_PRODUCTO_BONIFICACION, PRODUCTO_DEFECTO } from "../config/bonificacion.js";
 import { mensajeCantidad } from "../shared/bonificacion.js";
+import {
+  LARGO_CODIGO_ITEM,
+  LARGO_DESCRIPCION,
+  MAX_COMPONENTES,
+  UNIDADES_KIT,
+  normalizarCodigoItem as normalizarCodigoKit,
+  validarCantidadBase,
+  validarCantidadRequerida,
+} from "../shared/kits.js";
 
 /* =============================================
    Validación de entrada con zod.
@@ -1032,6 +1041,102 @@ const preliqKilosTotales = z
   .refine((v) => Math.abs(Number(v) * 100 - Math.round(Number(v) * 100)) < 1e-6, "Los kilos totales deben tener hasta dos decimales.")
   .refine((v) => Number(v) < 1e10, "Los kilos totales son demasiado grandes.");
 
+// ─── Kits (combos) y su composición (sql/056) ──────────────────────────────
+
+/** Código de ítem de SIESA: llega como texto o número; se guarda sin ceros a la izquierda ("0018045" → "18045"). */
+const codigoItemKit = (etiqueta) =>
+  z
+    .union([z.string(), z.number()], {
+      required_error: `Falta el ítem ${etiqueta}.`,
+      invalid_type_error: `El ítem ${etiqueta} no es válido.`,
+    })
+    .transform(normalizarCodigoKit)
+    .refine((v) => v.length > 0 && v !== "0", `Falta el ítem ${etiqueta}.`)
+    .refine((v) => v.length <= LARGO_CODIGO_ITEM, `El ítem ${etiqueta} admite hasta ${LARGO_CODIGO_ITEM} caracteres.`)
+    .refine(
+      (v) => /^[A-Za-z0-9._-]+$/.test(v),
+      `El ítem ${etiqueta} solo admite letras, números, punto, guion y guion bajo.`,
+    )
+    // Igual que el CHECK de sql/056: un cero seguido de un dígito (p. ej. "01A") no es un código válido.
+    .refine((v) => !/^0[0-9]/.test(v), `El ítem ${etiqueta} no puede empezar con cero seguido de un dígito.`);
+
+/** Cantidad digitada (coma o punto). Se valida con las mismas reglas que el gemelo del front. */
+const cantidadKit = (validarUna) =>
+  z.any().transform((valor, ctx) => {
+    const r = validarUna(valor);
+    if (!r.ok) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: r.mensaje });
+      return z.NEVER;
+    }
+    return r.valor;
+  });
+
+const componenteKitSchema = z.object({
+  codigo_item: codigoItemKit("del componente"),
+  descripcion: z
+    .union([z.string().trim().max(LARGO_DESCRIPCION, `La descripción del componente admite hasta ${LARGO_DESCRIPCION} caracteres.`), z.null()], {
+      invalid_type_error: "La descripción del componente no es válida.",
+    })
+    .optional()
+    .transform((v) => (v ? v : null)),
+  unidad_medida: z.preprocess(
+    (v) => (typeof v === "string" ? v.trim().toUpperCase() : v),
+    z.enum(UNIDADES_KIT, { errorMap: () => ({ message: `La unidad debe ser ${UNIDADES_KIT.join(" o ")}.` }) }),
+  ),
+  cantidad_base: cantidadKit(validarCantidadBase),
+  cantidad_requerida: cantidadKit(validarCantidadRequerida),
+});
+
+const guardarKitSchema = z
+  .object({
+    por: correo("El correo de quien guarda el kit no es válido."),
+    codigo_item: codigoItemKit("del kit"),
+    descripcion: z
+      .string({ required_error: "Falta la descripción del kit.", invalid_type_error: "La descripción del kit no es válida." })
+      .trim()
+      .min(1, "Falta la descripción del kit.")
+      .max(LARGO_DESCRIPCION, `La descripción del kit admite hasta ${LARGO_DESCRIPCION} caracteres.`),
+    activo: opcionBooleana("Activo debe ser verdadero o falso.").optional(),
+    componentes: z
+      .array(componenteKitSchema, {
+        required_error: "El kit necesita al menos un componente.",
+        invalid_type_error: "Los componentes no son válidos.",
+      })
+      .min(1, "El kit necesita al menos un componente.")
+      .max(MAX_COMPONENTES, `Un kit admite hasta ${MAX_COMPONENTES} componentes.`),
+  })
+  .superRefine((kit, ctx) => {
+    const vistos = new Set();
+    kit.componentes.forEach((c, i) => {
+      if (c.codigo_item === kit.codigo_item) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["componentes", i, "codigo_item"],
+          message: "Un kit no puede contenerse a sí mismo como componente.",
+        });
+      }
+      if (vistos.has(c.codigo_item)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["componentes", i, "codigo_item"],
+          message: `El ítem ${c.codigo_item} está repetido en los componentes.`,
+        });
+      }
+      vistos.add(c.codigo_item);
+    });
+  });
+
+const cambiarActivoKitSchema = z.object({
+  por: correo("El correo de quien cambia el kit no es válido."),
+  activo: opcionBooleana("Activo debe ser verdadero o falso."),
+});
+
+const listarKitsQuerySchema = z.object({
+  activo: z.enum(["1", "true", "0", "false"], { errorMap: () => ({ message: "activo debe ser 1 o 0." }) }).optional(),
+});
+
+const itemKitParamsSchema = z.object({ codigo: codigoItemKit("a buscar") });
+
 export const validators = {
   verificarSede: validar(verificarSedeSchema),
   reenviarVisceras: validar(reenviarViscerasSchema),
@@ -1040,6 +1145,10 @@ export const validators = {
   idParam: validar(idParamSchema, "params"),
   crearProveedor: validar(crearProveedorSchema),
   actualizarProveedor: validar(actualizarProveedorSchema),
+  guardarKit: validar(guardarKitSchema),
+  cambiarActivoKit: validar(cambiarActivoKitSchema),
+  listarKits: validar(listarKitsQuerySchema, "query"),
+  itemKitParams: validar(itemKitParamsSchema, "params"),
   cargarPlantillaProveedor: validar(cargarPlantillaProveedorSchema),
   buscarCortes: validar(buscarCortesQuerySchema, "query"),
   agregarCorteProveedor: validar(agregarCorteProveedorSchema),

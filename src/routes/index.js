@@ -10,6 +10,7 @@ import desposteRoutes from "./desposte.routes.js";
 import proveedoresRoutes from "./proveedores.routes.js";
 import recibidoresRoutes from "./recibidores.routes.js";
 import bonificacionesRoutes from "./bonificaciones.routes.js";
+import kitsRoutes from "./kits.routes.js";
 import recepcionesProveedorRoutes from "./recepcionesProveedor.routes.js";
 import { verificarEmail } from "../services/email.service.js";
 import { sandboxOn } from "../config/sandbox.js";
@@ -38,6 +39,7 @@ router.use("/proveedores", proveedoresRoutes);
 router.use("/recibidores", recibidoresRoutes);
 router.use("/recepciones-proveedor", recepcionesProveedorRoutes);
 router.use("/bonificaciones", bonificacionesRoutes);
+router.use("/kits", kitsRoutes);
 
 // Health check.
 //
