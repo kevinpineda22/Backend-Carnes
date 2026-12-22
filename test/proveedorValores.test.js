@@ -42,6 +42,7 @@ import {
   resumenRecepcion,
   aplicarDescuento,
   ivaDeLinea,
+  icuiDeLinea,
 } from "../src/shared/proveedorValores.js";
 
 // ─── Arreglo compartido con el gemelo del frontend ─────────────────────────
@@ -669,6 +670,55 @@ const CASOS = [
     entrada: [[{ ...BASE, iva_pct: null }]],
     esperado: { renglones: 1, total: 200000, total_devuelto: 0, renglones_con_devolucion: 0 },
   },
+  // icuiDeLinea: ICUI (grupos con IPCU) sobre el neto de UN renglón, ANTES de IVA (sql/055)
+  { fn: "icuiDeLinea", nombre: "20 % del neto (FE10033: 370.000 → 74.000)", entrada: [370000, 20], esperado: 74000 },
+  { fn: "icuiDeLinea", nombre: "redondea a pesos enteros", entrada: [1003, 20], esperado: 201 },
+  { fn: "icuiDeLinea", nombre: "sin tasa (null) no suma", entrada: [370000, null], esperado: 0 },
+  { fn: "icuiDeLinea", nombre: "0 % no suma", entrada: [370000, 0], esperado: 0 },
+  { fn: "icuiDeLinea", nombre: "la tasa puede venir como texto de la base", entrada: [370000, "20.00"], esperado: 74000 },
+  {
+    fn: "resumenRecepcion",
+    nombre: "FE10033: subtotal 370.000 + IVA 70.300 + ICUI 74.000 = 514.300 (el ICUI no se compone sobre el IVA)",
+    entrada: [[{ ...BASE, valor_total: 370000, iva_pct: 19, icui_pct: 20 }]],
+    esperado: {
+      renglones: 1,
+      total: 370000,
+      total_devuelto: 0,
+      renglones_con_devolucion: 0,
+      iva: 70300,
+      total_con_iva: 514300,
+      icui: 74000,
+    },
+  },
+  {
+    fn: "resumenRecepcion",
+    nombre: "ICUI sobre el neto con descuento, mezclando renglones con y sin IPCU",
+    entrada: [
+      [
+        { ...BASE, valor_total: 100000, iva_pct: 19, icui_pct: 20 },
+        { ...BASE, valor_total: 50000, iva_pct: 19, icui_pct: null },
+      ],
+      { descuentoPct: 10 },
+    ],
+    esperado: {
+      renglones: 2,
+      total: 135000,
+      total_devuelto: 0,
+      renglones_con_devolucion: 0,
+      iva: 25650,
+      total_con_iva: 135000 + 25650 + 18000,
+      icui: 18000,
+      subtotal: 150000,
+      descuento: 15000,
+      descuento_pct: 10,
+    },
+  },
+  {
+    fn: "resumenRecepcion",
+    nombre: "ICUI sin IVA: agrega iva 0 e icui",
+    entrada: [[{ ...BASE, valor_total: 100000, iva_pct: 0, icui_pct: 20 }]],
+    esperado: { renglones: 1, total: 100000, total_devuelto: 0, renglones_con_devolucion: 0, iva: 0, total_con_iva: 120000, icui: 20000 },
+  },
 ];
 
 const FUNCIONES = {
@@ -691,6 +741,7 @@ const FUNCIONES = {
   resumenRecepcion,
   aplicarDescuento,
   ivaDeLinea,
+  icuiDeLinea,
 };
 
 for (const caso of CASOS) {

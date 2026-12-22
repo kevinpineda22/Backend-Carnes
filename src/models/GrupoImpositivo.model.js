@@ -12,6 +12,7 @@ import {
   construirSnapshots,
   evaluarCompletitud,
   huellaFila,
+  tasaIcuiConfigurada,
 } from "../shared/gruposImpositivos.js";
 
 /* =============================================
@@ -19,7 +20,7 @@ import {
 
    Dos cosas:
      · SINCRONIZAR el catálogo ítem -> grupo desde Connekta a Supabase (admin).
-     · SNAPSHOT: dado un conjunto de códigos de ítem, el `{grupo_impositivo, iva_pct}`
+     · SNAPSHOT: dado un conjunto de códigos de ítem, el `{grupo_impositivo, iva_pct, icui_pct}`
        que se copia al renglón al crearlo.
 
    Las reglas (normalizar, consolidar, juzgar si lo traído está completo) viven en
@@ -28,7 +29,7 @@ import {
 
 const TABLE_ITEMS = "carnes_items_grupo_impositivo";
 const TABLE_GRUPOS = "carnes_grupos_impositivos";
-const MIGRACIONES = ["sql/030_grupos_impositivos.sql"];
+const MIGRACIONES = ["sql/030_grupos_impositivos.sql", "sql/055_icui_proveedores.sql"];
 
 /** Páginas de Connekta en vuelo a la vez. Más de 3 deadlockea el SQL Server de atrás y topa el rate limit. */
 const CONCURRENCIA = Number(process.env.CONNEKTA_CONCURRENCIA) || 3;
@@ -43,7 +44,7 @@ function fallo(error, contexto) {
 // ─── Snapshot para los renglones ───────────────────────────────────────────
 
 /**
- * El snapshot de IVA de cada código de ítem: `Map<codigo, {grupo_impositivo, iva_pct}>`
+ * El snapshot de IVA de cada código de ítem: `Map<codigo, {grupo_impositivo, iva_pct, icui_pct}>`
  * con UNA entrada por código pedido (sin dato = nulls). Ver `construirSnapshots`.
  */
 export async function snapshotsParaCodigos(codigos = []) {
@@ -56,7 +57,7 @@ export async function snapshotsParaCodigos(codigos = []) {
         supabase.from(TABLE_ITEMS).select("codigo_item, grupo_impositivo").in("codigo_item", lote),
       ),
     ),
-    supabase.from(TABLE_GRUPOS).select("codigo, iva_pct"),
+    supabase.from(TABLE_GRUPOS).select("codigo, iva_pct, tiene_ipcu"),
   ]);
 
   const filasItems = [];
@@ -66,7 +67,7 @@ export async function snapshotsParaCodigos(codigos = []) {
   }
   if (respuestaGrupos.error) fallo(respuestaGrupos.error, "Error al leer las tarifas de los grupos impositivos");
 
-  return construirSnapshots(unicos, filasItems, respuestaGrupos.data || []);
+  return construirSnapshots(unicos, filasItems, respuestaGrupos.data || [], { tasaIcui: tasaIcuiConfigurada() });
 }
 
 // ─── Estado ────────────────────────────────────────────────────────────────

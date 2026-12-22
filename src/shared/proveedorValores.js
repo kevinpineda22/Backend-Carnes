@@ -349,13 +349,30 @@ export function aplicarDescuento(valor, pct) {
  * renglón, igual que el descuento, para que el IVA mostrado sea la suma de las líneas.
  *
  * `iva_pct` null, vacío, inválido o 0 → 0: "sin dato" no suma IVA ni bloquea.
- * Solo IVA: IPCU / ICO / IBUA no se calculan todavía.
+ * El ICUI va aparte (`icuiDeLinea`); ICO / IBUA no se calculan todavía.
  *
  * El gemelo del front (`valoresProveedor.js`) lo replica.
  */
 export function ivaDeLinea(neto, ivaPct) {
   const n = aNumero(neto);
   const p = aNumeroONull(ivaPct);
+  if (!Number.isFinite(n) || p === null || !Number.isFinite(p) || p <= 0) return 0;
+  return Math.round((n * p) / 100);
+}
+
+/**
+ * ICUI (impuesto al consumo de ultraprocesados) de UN renglón, en pesos enteros:
+ * `round(neto × icui_pct / 100)`. Misma base que el IVA (el valor del renglón con su
+ * descuento, ANTES de IVA): el ICUI NO se compone sobre el IVA. `icui_pct` es el
+ * snapshot del renglón (sql/055): la tasa si el grupo impositivo tiene IPCU y null si
+ * no; null, vacío, inválido o 0 → 0. Se calcula por renglón, como el IVA.
+ *
+ * Ejemplo (factura FE10033): neto 370.000 al 20 % → 74.000.
+ * El gemelo del front (`valoresProveedor.js`) lo replica.
+ */
+export function icuiDeLinea(neto, icuiPct) {
+  const n = aNumero(neto);
+  const p = aNumeroONull(icuiPct);
   if (!Number.isFinite(n) || p === null || !Number.isFinite(p) || p <= 0) return 0;
   return Math.round((n * p) / 100);
 }
@@ -528,6 +545,12 @@ export function validarRecepcion(items = []) {
  * tiene IVA mayor a 0 el resumen agrega `iva` y `total_con_iva` (= total + iva, lo
  * que se le paga al proveedor). `total` sigue siendo el neto SIN IVA. Un renglón sin
  * `iva_pct` (histórico o sin grupo) aporta 0 y no es error.
+ *
+ * ICUI: cada renglón trae `icui_pct` (snapshot, sql/055; solo grupos con IPCU) y se
+ * calcula sobre el mismo valor descontado que el IVA (`icuiDeLinea`). Solo cuando
+ * algún renglón lo tiene el resumen agrega `icui` (y `iva`, aunque sea 0, para que
+ * la forma sea estable); `total_con_iva` = total + iva + icui, o sea lo que se le paga
+ * al proveedor (el nombre se conserva por compatibilidad).
  */
 export function resumenRecepcion(items = [], { descuentoPct = 0 } = {}) {
   const cabecera = { descuento_pct: descuentoPct };
@@ -541,6 +564,8 @@ export function resumenRecepcion(items = [], { descuentoPct = 0 } = {}) {
   let variable = false;
   let iva = 0;
   let hayIva = false;
+  let icui = 0;
+  let hayIcui = false;
   for (const item of items) {
     if (!(aNumero(item?.cantidad) > 0)) continue;
     renglones += 1;
@@ -553,8 +578,10 @@ export function resumenRecepcion(items = [], { descuentoPct = 0 } = {}) {
       subtotal += t;
       total += neto;
       iva += ivaDeLinea(neto, item.iva_pct);
+      icui += icuiDeLinea(neto, item.icui_pct);
     }
     if (aNumero(item.iva_pct) > 0) hayIva = true;
+    if (aNumero(item.icui_pct) > 0) hayIcui = true;
     if (aNumero(item.cantidad_devuelta) > 0) {
       conDevolucion += 1;
       totalDevuelto += aplicarDescuento(valorDevuelto(item), pct);
@@ -565,7 +592,8 @@ export function resumenRecepcion(items = [], { descuentoPct = 0 } = {}) {
     total,
     total_devuelto: totalDevuelto,
     renglones_con_devolucion: conDevolucion,
-    ...(hayIva ? { iva, total_con_iva: total + iva } : {}),
+    ...(hayIva || hayIcui ? { iva, total_con_iva: total + iva + icui } : {}),
+    ...(hayIcui ? { icui } : {}),
   };
   // Con descuento, `total` y `total_devuelto` ya son NETOS (suma de renglones
   // descontados). Sin descuento el resumen queda exactamente como siempre.

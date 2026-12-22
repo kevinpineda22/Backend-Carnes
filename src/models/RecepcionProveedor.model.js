@@ -468,7 +468,7 @@ async function completarIvaFaltante(items) {
     for (const g of planearRefrescoIva(sinDato, snapshots)) {
       const { error } = await supabase
         .from(TABLE_ITEMS)
-        .update({ grupo_impositivo: g.grupo_impositivo, iva_pct: g.iva_pct })
+        .update({ grupo_impositivo: g.grupo_impositivo, iva_pct: g.iva_pct, icui_pct: g.icui_pct })
         .in("id", g.ids);
       if (error) throw error;
     }

@@ -12,6 +12,7 @@ import {
   normalizarCodigoGrupo,
   normalizarCodigoItem,
   planearRefrescoIva,
+  tasaIcuiConfigurada,
 } from "../src/shared/gruposImpositivos.js";
 import { renglonesDesdePlantilla } from "../src/shared/aperturaProveedor.js";
 import { planearCorteAdicional } from "../src/shared/cortesAdicionales.js";
@@ -232,19 +233,51 @@ const ITEMS = [
   { codigo_item: "20", grupo_impositivo: "0000" },
   { codigo_item: "30", grupo_impositivo: "9999" }, // grupo que la tabla no conoce
   { codigo_item: "40", grupo_impositivo: null },
+  { codigo_item: "60", grupo_impositivo: "1922" }, // grupo con IPCU
 ];
 const GRUPOS = [
   { codigo: "1900", iva_pct: "19.00" },
   { codigo: "0000", iva_pct: 0 },
+  { codigo: "1922", iva_pct: "19.00", tiene_ipcu: true },
 ];
 
 test("construirSnapshots: tarifa, 0 %, grupo desconocido, sin grupo y ítem ausente", () => {
   const s = construirSnapshots(["10", "20", "30", "40", "50"], ITEMS, GRUPOS);
-  assert.deepEqual(s.get("10"), { grupo_impositivo: "1900", iva_pct: 19 });
-  assert.deepEqual(s.get("20"), { grupo_impositivo: "0000", iva_pct: 0 }); // 0 % es dato, no "sin dato"
-  assert.deepEqual(s.get("30"), { grupo_impositivo: "9999", iva_pct: null });
-  assert.deepEqual(s.get("40"), { grupo_impositivo: null, iva_pct: null });
-  assert.deepEqual(s.get("50"), { grupo_impositivo: null, iva_pct: null });
+  assert.deepEqual(s.get("10"), { grupo_impositivo: "1900", iva_pct: 19, icui_pct: null });
+  assert.deepEqual(s.get("20"), { grupo_impositivo: "0000", iva_pct: 0, icui_pct: null }); // 0 % es dato, no "sin dato"
+  assert.deepEqual(s.get("30"), { grupo_impositivo: "9999", iva_pct: null, icui_pct: null });
+  assert.deepEqual(s.get("40"), { grupo_impositivo: null, iva_pct: null, icui_pct: null });
+  assert.deepEqual(s.get("50"), { grupo_impositivo: null, iva_pct: null, icui_pct: null });
+});
+
+test("construirSnapshots: el grupo con IPCU lleva la tasa de ICUI (20 % por defecto, configurable)", () => {
+  assert.deepEqual(construirSnapshots(["60"], ITEMS, GRUPOS).get("60"), { grupo_impositivo: "1922", iva_pct: 19, icui_pct: 20 });
+  const s = construirSnapshots(["60", "10"], ITEMS, GRUPOS, { tasaIcui: 15 });
+  assert.equal(s.get("60").icui_pct, 15);
+  assert.equal(s.get("10").icui_pct, null); // sin IPCU nunca lleva tasa
+});
+
+test("tasaIcuiConfigurada: PROVEEDORES_TASA_ICUI, con 20 si falta o es inválida", () => {
+  assert.equal(tasaIcuiConfigurada({}), 20);
+  assert.equal(tasaIcuiConfigurada({ PROVEEDORES_TASA_ICUI: "" }), 20);
+  assert.equal(tasaIcuiConfigurada({ PROVEEDORES_TASA_ICUI: "15" }), 15);
+  assert.equal(tasaIcuiConfigurada({ PROVEEDORES_TASA_ICUI: "12,5" }), 12.5);
+  assert.equal(tasaIcuiConfigurada({ PROVEEDORES_TASA_ICUI: "0" }), 0);
+  assert.equal(tasaIcuiConfigurada({ PROVEEDORES_TASA_ICUI: "abc" }), 20);
+  assert.equal(tasaIcuiConfigurada({ PROVEEDORES_TASA_ICUI: "100" }), 20);
+  assert.equal(tasaIcuiConfigurada({ PROVEEDORES_TASA_ICUI: "-5" }), 20);
+});
+
+test("FE10033: renglones del grupo 1922 → IVA 70.300, ICUI 74.000, total 514.300 (y el correo lo muestra)", () => {
+  const snapshots = construirSnapshots(["60"], ITEMS, GRUPOS);
+  const [renglon] = conSnapshotIva([{ codigo_item: "60", cantidad: 1, valor_total: 370000 }], snapshots);
+  const resumen = resumenRecepcion([renglon]);
+  assert.equal(resumen.iva, 70300);
+  assert.equal(resumen.icui, 74000);
+  assert.equal(resumen.total_con_iva, 514300);
+  const fila = armarFilaProveedor({ cabecera: { id: 448 }, items: [renglon] });
+  assert.equal(fila.icui, 74000);
+  assert.equal(fila.total_con_iva, 514300);
 });
 
 test("conSnapshotIva: los renglones de la plantilla nacen con grupo e IVA de su ítem", () => {

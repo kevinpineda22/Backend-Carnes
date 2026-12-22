@@ -15,9 +15,27 @@
  * `iva_pct`). Un ítem sin grupo, o con un grupo que la tabla no conoce, queda con
  * `iva_pct` NULL: "sin dato", que no es lo mismo que 0 % y nunca bloquea.
  *
- * Solo IVA. Las banderas IPCU / ICO / IBUA se guardan en la tabla de grupos pero
- * no se calculan todavía.
+ * ICUI (impuesto al consumo de ultraprocesados, bandera IPCU del grupo): el renglón
+ * guarda también `icui_pct` (snapshot, sql/055): la tasa vigente si el grupo tiene
+ * IPCU, NULL si no. Se calcula igual que el IVA (ver `icuiDeLinea` en proveedorValores).
+ * Las banderas ICO / IBUA se guardan en la tabla de grupos pero NO se calculan todavía.
  */
+
+/** Tasa del ICUI si no hay configuración: 20 % del valor del renglón (antes de IVA). */
+export const TASA_ICUI_DEFAULT = 20;
+
+/**
+ * Tasa vigente del ICUI, en %. Se lee del entorno en CADA llamada (como el resto de la
+ * configuración de proveedores): `PROVEEDORES_TASA_ICUI`. Vacía, no numérica o fuera
+ * de 0 a menos de 100 → el valor por defecto; un valor roto no debe apagar el impuesto
+ * en silencio. Cambiarla solo afecta a los renglones que se abran después (snapshot).
+ */
+export function tasaIcuiConfigurada(env = process.env) {
+  const crudo = env?.PROVEEDORES_TASA_ICUI;
+  if (crudo === undefined || crudo === null || String(crudo).trim() === "") return TASA_ICUI_DEFAULT;
+  const n = Number(String(crudo).trim().replace(",", "."));
+  return Number.isFinite(n) && n >= 0 && n < 100 ? n : TASA_ICUI_DEFAULT;
+}
 
 /** Connekta LIMITA `tamPag` a 1000 (devuelve 400 si se pasa). */
 export const TAM_PAGINA_CONNEKTA = 1000;
@@ -156,8 +174,8 @@ const aNumeroONull = (v) => {
 };
 
 /**
- * Para cada código de ítem pedido, el snapshot `{grupo_impositivo, iva_pct}` que
- * lleva el renglón al crearse. Siempre devuelve una entrada por código:
+ * Para cada código de ítem pedido, el snapshot `{grupo_impositivo, iva_pct, icui_pct}`
+ * que lleva el renglón al crearse (`icui_pct`: `tasaIcui` si el grupo tiene IPCU, si no null). Siempre devuelve una entrada por código:
  *
  *   · ítem sin fila en la sincronización → `{null, null}`
  *   · ítem con grupo desconocido para la tabla de tarifas → grupo guardado, `iva_pct` null
@@ -165,26 +183,32 @@ const aNumeroONull = (v) => {
  *
  * @param {string[]} codigos
  * @param {{codigo_item: string, grupo_impositivo: string|null}[]} filasItems
- * @param {{codigo: string, iva_pct: *}[]} filasGrupos
- * @returns {Map<string, {grupo_impositivo: string|null, iva_pct: number|null}>}
+ * @param {{codigo: string, iva_pct: *, tiene_ipcu?: boolean}[]} filasGrupos
+ * @param {{tasaIcui?: number}} [opciones]
+ * @returns {Map<string, {grupo_impositivo: string|null, iva_pct: number|null, icui_pct: number|null}>}
  */
-export function construirSnapshots(codigos = [], filasItems = [], filasGrupos = []) {
+export function construirSnapshots(codigos = [], filasItems = [], filasGrupos = [], { tasaIcui = TASA_ICUI_DEFAULT } = {}) {
   const grupoDe = new Map(filasItems.map((f) => [texto(f.codigo_item), normalizarCodigoGrupo(f.grupo_impositivo)]));
   const tarifaDe = new Map(filasGrupos.map((g) => [normalizarCodigoGrupo(g.codigo), aNumeroONull(g.iva_pct)]));
+  const conIpcu = new Set(filasGrupos.filter((g) => g.tiene_ipcu === true).map((g) => normalizarCodigoGrupo(g.codigo)));
   const snapshots = new Map();
   for (const crudo of codigos) {
     const codigo = texto(crudo);
     const grupo = grupoDe.get(codigo) ?? null;
-    snapshots.set(codigo, { grupo_impositivo: grupo, iva_pct: grupo ? (tarifaDe.get(grupo) ?? null) : null });
+    snapshots.set(codigo, {
+      grupo_impositivo: grupo,
+      iva_pct: grupo ? (tarifaDe.get(grupo) ?? null) : null,
+      icui_pct: grupo && conIpcu.has(grupo) ? tasaIcui : null,
+    });
   }
   return snapshots;
 }
 
-/** Los renglones a insertar, con el snapshot de IVA de su ítem (sin dato si no hay). */
+/** Los renglones a insertar, con el snapshot de IVA e ICUI de su ítem (sin dato si no hay). */
 export function conSnapshotIva(filas = [], snapshots = new Map()) {
   return filas.map((fila) => {
     const s = snapshots.get(texto(fila.codigo_item));
-    return { ...fila, grupo_impositivo: s?.grupo_impositivo ?? null, iva_pct: s?.iva_pct ?? null };
+    return { ...fila, grupo_impositivo: s?.grupo_impositivo ?? null, iva_pct: s?.iva_pct ?? null, icui_pct: s?.icui_pct ?? null };
   });
 }
 
@@ -195,7 +219,7 @@ export function conSnapshotIva(filas = [], snapshots = new Map()) {
  *
  * Un renglón con dato —aunque sea 0 %— no se toca: el snapshot no se re-evalúa.
  *
- * @returns {{grupo_impositivo: string, iva_pct: number|null, ids: *[]}[]}
+ * @returns {{grupo_impositivo: string, iva_pct: number|null, icui_pct: number|null, ids: *[]}[]}
  */
 export function planearRefrescoIva(items = [], snapshots = new Map()) {
   const grupos = new Map();
@@ -203,8 +227,10 @@ export function planearRefrescoIva(items = [], snapshots = new Map()) {
     if (item?.grupo_impositivo || aNumeroONull(item?.iva_pct) !== null) continue;
     const s = snapshots.get(texto(item.codigo_item));
     if (!s?.grupo_impositivo) continue;
-    const clave = `${s.grupo_impositivo}|${s.iva_pct ?? ""}`;
-    if (!grupos.has(clave)) grupos.set(clave, { grupo_impositivo: s.grupo_impositivo, iva_pct: s.iva_pct, ids: [] });
+    const clave = `${s.grupo_impositivo}|${s.iva_pct ?? ""}|${s.icui_pct ?? ""}`;
+    if (!grupos.has(clave)) {
+      grupos.set(clave, { grupo_impositivo: s.grupo_impositivo, iva_pct: s.iva_pct, icui_pct: s.icui_pct ?? null, ids: [] });
+    }
     grupos.get(clave).ids.push(item.id);
   }
   return [...grupos.values()];

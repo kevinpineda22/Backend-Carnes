@@ -123,8 +123,9 @@ function bloqueTotales(resumen) {
         fila("Total", esc(formatearPesos(resumen.total))),
       ]
     : [fila("Total", esc(formatearPesos(resumen.total)))];
-  if (Number(resumen.iva) > 0) {
+  if (Number(resumen.iva) > 0 || Number(resumen.icui) > 0) {
     filas.push(fila("IVA", esc(formatearPesos(resumen.iva))));
+    if (Number(resumen.icui) > 0) filas.push(fila("ICUI", esc(formatearPesos(resumen.icui))));
     filas.push(fila("Total a pagar", esc(formatearPesos(resumen.total_con_iva))));
   }
   if (Number(resumen.total_devuelto) > 0) {
