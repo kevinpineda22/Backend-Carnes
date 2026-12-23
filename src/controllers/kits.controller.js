@@ -26,8 +26,8 @@ export async function obtener(req, res, next) {
 
 /**
  * POST /api/kits
- * Body: { por(correo), codigo_item, descripcion, activo?, componentes: [{ codigo_item, descripcion?,
- *         unidad_medida('KL'|'UND'), cantidad_base, cantidad_requerida }] }
+ * Body: { por(correo), codigo_item, descripcion, activo?, costo_inicial?(COP; null = sin costo inicial),
+ *         componentes: [{ codigo_item, descripcion?, unidad_medida('KL'|'UND'), cantidad_base, cantidad_requerida }] }
  * Las cantidades se guardan tal cual (coma o punto), sin cálculos. 201 con el kit; 409 si ya hay un kit activo con ese ítem.
  */
 export async function crear(req, res, next) {
@@ -41,7 +41,8 @@ export async function crear(req, res, next) {
 
 /**
  * PUT /api/kits/:id
- * Mismo cuerpo que el alta. Reemplaza la composición completa en una sola transacción.
+ * Mismo cuerpo que el alta. Reemplaza la composición completa en una sola transacción. Si el cuerpo no trae
+ * `costo_inicial` no se toca; con null o vacío se borra.
  */
 export async function actualizar(req, res, next) {
   try {

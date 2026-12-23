@@ -11,7 +11,9 @@ const {
   formatearKit,
   normalizarCodigoItem,
   parsearCantidad,
+  parsearMoneda,
   validarCantidadBase,
+  validarCostoInicial,
   validarCantidadRequerida,
 } = await import("../src/shared/kits.js");
 const { validators } = await import("../src/middleware/validators.js");
@@ -184,4 +186,80 @@ test("cambiarActivoKit, listarKits e itemKitParams", async () => {
   const r = await validar(validators.itemKitParams, { params: { codigo: "0015131" } });
   assert.equal(r.datos.codigo, "15131");
   assert.equal((await validar(validators.itemKitParams, { params: { codigo: "a b" } })).err?.statusCode, 400);
+});
+
+// ─── Costo inicial (sql/057) ───────────────────────────────────────────────
+
+test("parsearMoneda: formato colombiano (punto de miles, coma decimal), con o sin símbolo", () => {
+  assert.equal(parsearMoneda("70000").valor, 70000);
+  assert.equal(parsearMoneda("70.000").valor, 70000);
+  assert.equal(parsearMoneda("$ 70.000").valor, 70000);
+  assert.equal(parsearMoneda("1.250.000").valor, 1250000);
+  assert.equal(parsearMoneda("70.000,50").valor, 70000.5);
+  assert.equal(parsearMoneda("70,5").valor, 70.5);
+  assert.equal(parsearMoneda("70.5").valor, 70.5);
+  assert.equal(parsearMoneda(65000).valor, 65000);
+  for (const malo of ["1,000.5", "abc", "", "-1", "1e3", "1,2,3", null, undefined, NaN, {}]) {
+    assert.equal(parsearMoneda(malo).ok, false, String(malo));
+  }
+});
+
+test("validarCostoInicial: opcional; con valor > 0, hasta 2 decimales y dentro de NUMERIC(14,2)", () => {
+  for (const vacio of [null, undefined, "", "  "]) {
+    assert.deepEqual(validarCostoInicial(vacio), { ok: true, valor: null });
+  }
+  assert.deepEqual(validarCostoInicial("70.000"), { ok: true, valor: 70000 });
+  assert.equal(validarCostoInicial("65000,25").valor, 65000.25);
+  assert.match(validarCostoInicial("0").mensaje, /mayor que cero/);
+  assert.match(validarCostoInicial("1,234").mensaje, /hasta 2 decimales/);
+  assert.match(validarCostoInicial("1,000.5").mensaje, /punto para miles y coma para decimales/);
+  assert.match(validarCostoInicial("abc").mensaje, /no es un valor válido/);
+  assert.match(validarCostoInicial("1.000.000.000.000").mensaje, /demasiado grande/);
+});
+
+test("guardarKit: costo_inicial opcional (ausente = no se toca), acepta formato colombiano y null lo borra", async () => {
+  const sin = await validar(validators.guardarKit, { body: KIT });
+  assert.equal(sin.err, undefined);
+  assert.equal("costo_inicial" in sin.body, false);
+
+  const con = await validar(validators.guardarKit, { body: { ...KIT, costo_inicial: "70.000" } });
+  assert.equal(con.err, undefined);
+  assert.equal(con.body.costo_inicial, 70000);
+
+  const numero = await validar(validators.guardarKit, { body: { ...KIT, costo_inicial: 65000 } });
+  assert.equal(numero.body.costo_inicial, 65000);
+
+  for (const borrar of [null, ""]) {
+    const r = await validar(validators.guardarKit, { body: { ...KIT, costo_inicial: borrar } });
+    assert.equal(r.err, undefined);
+    assert.equal(r.body.costo_inicial, null);
+  }
+});
+
+test("guardarKit: costo_inicial inválido se rechaza con 400 y mensaje claro", async () => {
+  for (const malo of ["0", "-5", "abc", "1,000.5", "10,123", "1.000.000.000.000"]) {
+    const { err } = await validar(validators.guardarKit, { body: { ...KIT, costo_inicial: malo } });
+    assert.equal(err?.statusCode, 400, malo);
+    assert.match(err.message, /costo inicial/i, malo);
+  }
+});
+
+test("formatearKit: costo_inicial siempre número o null", () => {
+  assert.equal(formatearKit({ id: 1, componentes: [], costo_inicial: "70000.00" }).costo_inicial, 70000);
+  assert.equal(formatearKit({ id: 1, componentes: [], costo_inicial: null }).costo_inicial, null);
+  assert.equal(formatearKit({ id: 1, componentes: [] }).costo_inicial, null);
+});
+
+test("parsearMoneda: un número JS va tal cual (sin heurística de miles) y '0.500' es decimal, no miles", () => {
+  assert.equal(parsearMoneda(12.345).valor, 12.345);
+  assert.equal(parsearMoneda(12.345).decimales, 3);
+  assert.equal(parsearMoneda(70000).valor, 70000);
+  assert.equal(parsearMoneda(1e-7).ok, false);
+  assert.equal(parsearMoneda("70.000").valor, 70000);
+  assert.equal(parsearMoneda("0.500").valor, 0.5);
+  assert.equal(parsearMoneda("0,5").valor, 0.5);
+  assert.equal(parsearMoneda("0.5").valor, 0.5);
+  assert.equal(parsearMoneda("$ 70.000,50").valor, 70000.5);
+  assert.equal(parsearMoneda("0.500,5").ok, false);
+  assert.match(validarCostoInicial(12.345).mensaje, /hasta 2 decimales/);
 });

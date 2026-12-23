@@ -27,6 +27,7 @@ import {
   normalizarCodigoItem as normalizarCodigoKit,
   validarCantidadBase,
   validarCantidadRequerida,
+  validarCostoInicial,
 } from "../shared/kits.js";
 
 /* =============================================
@@ -1071,6 +1072,22 @@ const cantidadKit = (validarUna) =>
     return r.valor;
   });
 
+/**
+ * Costo inicial del kit (COP, opcional). Ausente = no se toca al editar; vacío o null = se borra; con valor,
+ * > 0 y hasta 2 decimales (acepta formato colombiano: "70.000", "70.000,50").
+ */
+const costoInicialKit = z
+  .any()
+  .transform((valor, ctx) => {
+    const r = validarCostoInicial(valor);
+    if (!r.ok) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: r.mensaje });
+      return z.NEVER;
+    }
+    return r.valor;
+  })
+  .optional();
+
 const componenteKitSchema = z.object({
   codigo_item: codigoItemKit("del componente"),
   descripcion: z
@@ -1097,6 +1114,7 @@ const guardarKitSchema = z
       .min(1, "Falta la descripción del kit.")
       .max(LARGO_DESCRIPCION, `La descripción del kit admite hasta ${LARGO_DESCRIPCION} caracteres.`),
     activo: opcionBooleana("Activo debe ser verdadero o falso.").optional(),
+    costo_inicial: costoInicialKit,
     componentes: z
       .array(componenteKitSchema, {
         required_error: "El kit necesita al menos un componente.",

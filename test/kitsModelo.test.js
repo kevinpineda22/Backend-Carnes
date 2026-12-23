@@ -185,3 +185,18 @@ test("controlador: listar traduce 'activo' y los errores van a next()", async ()
   const item = await correr(Controller.descripcionDeItem, { datosValidados: { codigo: "15131" } });
   assert.equal(item.r.cuerpo.data.descripcion_item, "ASADURA KILO");
 });
+
+test("costo_inicial: viaja a la RPC tal cual (valor, null para borrar, ausente = no tocar) y sale en el kit", async () => {
+  kitsEnBase = [KIT_BD({ costo_inicial: "70000.00" })];
+  const kit = await Kit.guardar(5, { ...DATOS, costo_inicial: 70000 });
+  assert.equal(rpcLlamadas[0].args.p_datos.costo_inicial, 70000);
+  assert.equal(kit.costo_inicial, 70000);
+
+  await Kit.guardar(5, { ...DATOS, costo_inicial: null });
+  assert.equal(rpcLlamadas[1].args.p_datos.costo_inicial, null);
+  assert.ok("costo_inicial" in rpcLlamadas[1].args.p_datos);
+
+  await Kit.guardar(5, DATOS);
+  assert.equal("costo_inicial" in rpcLlamadas[2].args.p_datos, false);
+});
+

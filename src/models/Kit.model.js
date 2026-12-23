@@ -16,9 +16,9 @@ import { ERRORES_GUARDAR_KIT, formatearKit } from "../shared/kits.js";
    ============================================= */
 
 const TABLE = "carnes_kits";
-const MIGRACIONES = ["sql/056_kits.sql"];
+const MIGRACIONES = ["sql/056_kits.sql", "sql/057_kits_costo_inicial.sql"];
 const COLUMNAS_KIT =
-  "id, codigo_item, descripcion, activo, creado_por, actualizado_por, created_at, updated_at";
+  "id, codigo_item, descripcion, activo, costo_inicial, creado_por, actualizado_por, created_at, updated_at";
 const COLUMNAS_COMPONENTE = "id, codigo_item, descripcion, unidad_medida, cantidad_base, cantidad_requerida, orden";
 const SELECCION = `${COLUMNAS_KIT}, componentes:carnes_kit_componentes(${COLUMNAS_COMPONENTE})`;
 

@@ -40,3 +40,29 @@ test("056: el cast de `activo` va en el cuerpo protegido, no en DECLARE", () => 
   assert.ok(sql.indexOf("v_activo := NULLIF") > sql.indexOf("BEGIN\n  -- El cast va acá"));
   assert.match(sql, /WHEN check_violation OR not_null_violation OR invalid_text_representation/);
 });
+
+const sql057 = leer("057_kits_costo_inicial.sql");
+
+test("057: costo_inicial NUMERIC(14,2) NULL con CHECK > 0, idempotente", () => {
+  assert.match(sql057, /ADD COLUMN IF NOT EXISTS costo_inicial NUMERIC\(14,2\) NULL/);
+  assert.match(sql057, /CHECK \(costo_inicial IS NULL OR costo_inicial > 0\)/);
+  assert.equal(/CREATE TABLE (?!IF NOT EXISTS)/.test(sql057), false);
+});
+
+test("057: la RPC se reemplaza y distingue clave ausente (no tocar) de null (borrar)", () => {
+  assert.match(sql057, /CREATE OR REPLACE FUNCTION carnes_kit_guardar\(p_id BIGINT, p_datos JSONB\)/);
+  assert.match(sql057, /v_tiene_costo BOOLEAN := COALESCE\(p_datos \? 'costo_inicial', false\)/);
+  assert.match(sql057, /costo_inicial\s+= CASE WHEN v_tiene_costo THEN v_costo ELSE costo_inicial END/);
+  assert.match(sql057, /INSERT INTO carnes_kits \(codigo_item, descripcion, activo, costo_inicial, creado_por, actualizado_por\)/);
+  // El cast numérico va en el cuerpo protegido (cae en datos_invalidos), no en DECLARE.
+  assert.doesNotMatch(sql057, /v_costo\s+NUMERIC\(14,2\)\s*:=/);
+  assert.match(sql057, /WHEN check_violation OR not_null_violation OR invalid_text_representation OR numeric_value_out_of_range/);
+});
+
+test("057: no siembra valores (solo ejemplo comentado) y el rollback restaura la RPC de 056 y quita la columna", () => {
+  assert.equal(/^\s*UPDATE carnes_kits SET costo_inicial/m.test(sql057), false);
+  const rollback = leer("057_rollback.sql");
+  assert.match(rollback, /DROP COLUMN IF EXISTS costo_inicial/);
+  assert.match(rollback, /CREATE OR REPLACE FUNCTION carnes_kit_guardar\(p_id BIGINT, p_datos JSONB\)/);
+  assert.doesNotMatch(rollback, /v_tiene_costo/);
+});

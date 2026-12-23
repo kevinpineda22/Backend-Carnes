@@ -20,6 +20,10 @@ export const DECIMALES_REQUERIDA = 6;
 /** Ambas columnas admiten 8 dígitos enteros: un valor igual o mayor a esto ya no cabe. */
 export const LIMITE_CANTIDAD_KIT = 1e8;
 
+/** costo_inicial es NUMERIC(14,2): hasta 2 decimales y 12 dígitos enteros. */
+export const DECIMALES_COSTO_INICIAL = 2;
+export const LIMITE_COSTO_INICIAL = 1e12;
+
 export const MAX_COMPONENTES = 60;
 export const LARGO_CODIGO_ITEM = 20;
 export const LARGO_DESCRIPCION = 160;
@@ -67,6 +71,67 @@ export function parsearCantidad(entrada) {
 }
 
 /**
+ * Interpreta un monto en pesos (COP) digitado. Acepta "70000", "70.000", "$ 70.000,50", "70,5" y "70.5".
+ * Reglas (formato colombiano): el punto seguido de EXACTAMENTE 3 dígitos es separador de miles ("70.000" = 70000;
+ * un monto admite 2 decimales, así que un punto con 3 dígitos nunca es decimal); la coma es el decimal. Si trae
+ * ambos solo vale "1.000,5" (puntos de miles y una coma decimal al final); "1,000.5" se rechaza.
+ *
+ * @returns {{ ok: true, valor: number, decimales: number } | { ok: false, mezcla?: boolean }}
+ */
+export function parsearMoneda(entrada) {
+  // Un número JS se toma tal cual: no hay heurística de miles (12.345 es 12.345).
+  if (typeof entrada === "number") {
+    if (!Number.isFinite(entrada)) return { ok: false };
+    const texto = String(entrada);
+    if (/e/i.test(texto)) return { ok: false };
+    return { ok: true, valor: entrada, decimales: (texto.split(".")[1] || "").replace(/0+$/, "").length };
+  }
+  if (typeof entrada !== "string") return { ok: false };
+  let t = entrada.trim().replace(/^\$\s*/, "").replace(/\s+/g, "");
+  if (!t) return { ok: false };
+  if (t.includes(",") && t.includes(".")) {
+    if (!/^[1-9]\d{0,2}(\.\d{3})+,\d+$/.test(t)) return { ok: false, mezcla: true };
+    t = t.replace(/\./g, "").replace(",", ".");
+  } else if (/^[1-9]\d{0,2}(\.\d{3})+$/.test(t)) {
+    t = t.replace(/\./g, "");
+  } else {
+    t = t.replace(",", ".");
+  }
+  if (!/^(\d+\.?\d*|\.\d+)$/.test(t)) return { ok: false };
+  const valor = Number(t);
+  if (!Number.isFinite(valor)) return { ok: false };
+  const decimales = (t.split(".")[1] || "").replace(/0+$/, "").length;
+  return { ok: true, valor, decimales };
+}
+
+/**
+ * Valida el costo inicial de un kit (COP). Es OPCIONAL: vacío / null = sin costo inicial ({ ok: true, valor: null }).
+ * Con valor debe ser > 0, con hasta 2 decimales y caber en NUMERIC(14,2).
+ *
+ * @param {unknown} entrada
+ * @returns {{ ok: true, valor: number | null } | { ok: false, mensaje: string }}
+ */
+export function validarCostoInicial(entrada) {
+  if (entrada === null || entrada === undefined || (typeof entrada === "string" && !entrada.trim())) {
+    return { ok: true, valor: null };
+  }
+  const r = parsearMoneda(entrada);
+  if (!r.ok && r.mezcla) {
+    return {
+      ok: false,
+      mensaje: "El costo inicial no tiene un formato válido. Use punto para miles y coma para decimales (por ejemplo, 70.000,50).",
+    };
+  }
+  if (!r.ok) return { ok: false, mensaje: "El costo inicial no es un valor válido." };
+  if (r.valor <= 0) return { ok: false, mensaje: "El costo inicial debe ser mayor que cero." };
+  if (r.valor >= LIMITE_COSTO_INICIAL) return { ok: false, mensaje: "El costo inicial es demasiado grande." };
+  if (r.decimales > DECIMALES_COSTO_INICIAL) {
+    return { ok: false, mensaje: `El costo inicial admite hasta ${DECIMALES_COSTO_INICIAL} decimales.` };
+  }
+  return { ok: true, valor: r.valor };
+}
+
+/**
  * Valida una cantidad (> 0, con los decimales y el tope de su columna).
  *
  * @param {unknown} entrada
@@ -102,7 +167,7 @@ export const validarCantidadRequerida = (entrada) =>
 /** Una fila de la base (con `componentes` embebidos) → la forma que ve el cliente, componentes por `orden`. */
 export function formatearKit(fila) {
   if (!fila) return null;
-  const { componentes, ...kit } = fila;
+  const { componentes, costo_inicial, ...kit } = fila;
   const lista = [...(componentes || [])]
     .sort((a, b) => (a.orden ?? 0) - (b.orden ?? 0) || (a.id ?? 0) - (b.id ?? 0))
     .map((c) => ({
@@ -114,7 +179,14 @@ export function formatearKit(fila) {
       cantidad_requerida: Number(c.cantidad_requerida),
       orden: c.orden,
     }));
-  return { ...kit, componentes: lista, total_componentes: lista.length };
+  // NUMERIC llega como texto desde PostgREST según el cliente: siempre número o null.
+  const costo = costo_inicial === null || costo_inicial === undefined ? null : Number(costo_inicial);
+  return {
+    ...kit,
+    costo_inicial: Number.isFinite(costo) ? costo : null,
+    componentes: lista,
+    total_componentes: lista.length,
+  };
 }
 
 /** Mensajes para los resultados de `carnes_kit_guardar`. */
