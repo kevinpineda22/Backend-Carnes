@@ -147,11 +147,16 @@ export async function agregarRenglonAdmin(req, res, next) {
 
 /**
  * DELETE /api/recepciones/:id/items/:itemId/admin
- * Borra un renglón que el admin agregó con el endpoint de arriba.
+ * Borra un renglón fuera de plantilla (`tipo === "adicional"`), agregado por
+ * el admin o cargado por el recibidor. Los de plantilla se ponen en 0.
  */
 export async function eliminarRenglonAdmin(req, res, next) {
   try {
-    const data = await RecepcionModel.eliminarRenglonAdmin(req.params.id, req.params.itemId);
+    const data = await RecepcionModel.eliminarRenglonAdmin(
+      req.params.id,
+      req.params.itemId,
+      req.usuario?.correo ?? null,
+    );
     res.json({ ok: true, ...data });
   } catch (error) {
     next(error);

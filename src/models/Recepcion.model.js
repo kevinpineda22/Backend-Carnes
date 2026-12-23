@@ -945,8 +945,8 @@ export async function editarNovillos(id, { novillos, editado_por }) {
  * con costo 0 entra a SIESA valiendo cero y nadie lo nota.
  *
  * `agregado_por`/`agregado_at` (sql/015) son la marca de que este renglón lo
- * escribió el admin y no el recibidor: es lo que después decide si se puede
- * borrar con `eliminarRenglonAdmin`.
+ * escribió el admin y no el recibidor (el front muestra "Agregado por admin").
+ * Para borrar, `eliminarRenglonAdmin` solo mira que sea `tipo === "adicional"`.
  */
 export async function agregarRenglonAdmin(
   id,
@@ -989,28 +989,41 @@ export async function agregarRenglonAdmin(
 }
 
 /**
- * Borra un renglón que el ADMIN agregó con `agregarRenglonAdmin`.
+ * Borra un renglón FUERA DE PLANTILLA (`tipo === "adicional"`) de una
+ * recepción cerrada, sea que lo agregó el admin con `agregarRenglonAdmin` o
+ * que lo cargó el recibidor con "Otro / Agregar".
  *
- * Solo esos: se exige `agregado_por` o `agregado_at` cargado, así que nunca
- * borra un renglón del recibidor (ver `eliminarItem`, que es Borrador-only y
- * es lo que usa el recibidor) ni uno de la plantilla. Es deshacer un agregado
- * propio, no una segunda forma de borrar cualquier cosa.
+ * Los renglones de la plantilla nunca se borran: se ponen en 0 con el lápiz
+ * (`editarItem`), así la recepción conserva todas sus filas esperadas.
+ *
+ * El DELETE es físico y se lleva las columnas de auditoría del renglón, por
+ * eso queda una línea en el log con lo que se borró y quién lo hizo.
  */
-export async function eliminarRenglonAdmin(id, itemId) {
+export async function eliminarRenglonAdmin(id, itemId, por = null) {
   const recepcion = await obtener(id);
   exigirCorregibleComoAdmin(recepcion);
 
   const item = recepcion.items.find((i) => String(i.id) === String(itemId));
   if (!item) throw createError(404, "Renglón no encontrado en esta recepción.");
-  if (!item.agregado_por && !item.agregado_at) {
+  if (item.tipo !== "adicional") {
     throw createError(
       409,
-      "Ese renglón no lo agregó el admin: no se puede borrar desde acá.",
+      "Los cortes de la plantilla no se borran: pónganlo en 0 con el lápiz.",
     );
   }
 
-  const { error } = await supabase.from(TABLE_ITEMS).delete().eq("id", itemId);
+  const { error } = await supabase
+    .from(TABLE_ITEMS)
+    .delete()
+    .eq("id", itemId)
+    .eq("recepcion_id", id);
   if (error) throw new Error(`Error al borrar el renglón: ${error.message}`);
+
+  console.info(
+    `[recepciones] renglón borrado por admin: recepcion=${id} item=${item.id} ` +
+      `codigo=${item.codigo_item ?? "-"} descripcion="${item.descripcion}" ` +
+      `cantidad=${item.cantidad} agregado_por=${item.agregado_por ?? "-"} por=${por ?? "desconocido"}`,
+  );
   return { eliminado: itemId };
 }
 

@@ -66,8 +66,8 @@ router.post(
   validators.agregarRenglonAdmin,
   RecepcionesController.agregarRenglonAdmin,
 );
-// Deshace SOLO un renglón agregado por el endpoint de arriba (ver
-// `eliminarRenglonAdmin`). Nunca un renglón del recibidor o de la plantilla.
+// Borra un renglón fuera de plantilla (`tipo === "adicional"`), sea del admin
+// o del recibidor (ver `eliminarRenglonAdmin`). Nunca uno de la plantilla.
 router.delete(
   "/:id/items/:itemId/admin",
   requireAdminCarnes,
